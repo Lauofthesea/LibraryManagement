@@ -1,0 +1,105 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function isLibrarian() {
+      return isSignedIn() && userDoc().role == 'librarian';
+    }
+    
+    function isAdmin() {
+      return isSignedIn() && userDoc().role == 'admin';
+    }
+    
+    function isLibrarianOrAdmin() {
+      return isSignedIn() && (userDoc().role == 'librarian' || userDoc().role == 'admin');
+    }
+    
+    function isStudent() {
+      return isSignedIn() && userDoc().role == 'student';
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Users collection (includes both system users and members)
+    match /users/{userId} {
+      // Librarians/admins can read all users
+      // Users can read their own profile
+      allow read: if isSignedIn() && (isLibrarianOrAdmin() || request.auth.uid == userId);
+      
+      // Users can create their own profile during signup
+      // Librarians/admins can create new member profiles
+      allow create: if isSignedIn()
+        && (request.auth.uid == userId || isLibrarianOrAdmin());
+      
+      // Users can update their own profile (but not their role or email)
+      // Librarians/admins can update any user
+      allow update: if isSignedIn() 
+        && (isLibrarianOrAdmin() 
+          || (request.auth.uid == userId 
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'email', 'createdAt'])));
+      
+      // Only librarians/admins can delete users
+      allow delete: if isLibrarianOrAdmin();
+    }
+
+    // Books collection
+    match /books/{bookId} {
+      // Everyone authenticated can read books
+      allow read: if isSignedIn();
+      
+      // Only librarians and admins can create and delete books
+      allow create, delete: if isLibrarianOrAdmin();
+      
+      // Only librarians and admins can update books
+      // OR authenticated users can update available count (for loan operations)
+      allow update: if isLibrarianOrAdmin()
+        || (isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['available', 'updatedAt'])
+          && request.resource.data.available is int
+          && request.resource.data.available >= 0
+          && request.resource.data.available <= resource.data.copies);
+    }
+
+    // Loans collection
+    match /loans/{loanId} {
+      // Librarians/admins can read all loans, users can read their own
+      allow read: if isSignedIn() && (isLibrarianOrAdmin() || resource.data.memberId == request.auth.uid);
+      
+      // Librarians/admins can create loans
+      allow create: if isLibrarianOrAdmin();
+      
+      // Librarians/admins can update any loan
+      // Users can update their own loans (to return them)
+      allow update: if isSignedIn()
+        && (isLibrarianOrAdmin()
+          || (resource.data.memberId == request.auth.uid && request.resource.data.status == 'returned'));
+      
+      // Only librarians/admins can delete loans
+      allow delete: if isLibrarianOrAdmin();
+    }
+
+    // Audit logs collection
+    match /auditLogs/{logId} {
+      // Only librarians/admins can read audit logs
+      allow read: if isLibrarianOrAdmin();
+      
+      // Any authenticated user can create audit logs (for logging their actions)
+      allow create: if isSignedIn();
+      
+      // Nobody can update or delete audit logs
+      allow update, delete: if false;
+    }
+  }
+}
