@@ -1,8 +1,10 @@
 import { useState, useEffect } from "react";
-import { onAuthStateChanged } from "firebase/auth";
-import { auth } from "../firebase/config";
 import { User } from "../types";
-import { getCurrentUserProfile, signOutUser, onUserActivity } from "../services/authService";
+import {
+  getCurrentUserProfile,
+  signOutUser,
+  onUserActivity,
+} from "../services/mockAuthService";
 import { LoginForm } from "../components/auth/LoginForm";
 import App from "./App";
 import { Clock } from "lucide-react";
@@ -12,19 +14,12 @@ export default function SecureApp() {
   const [loading, setLoading] = useState(true);
   const [sessionExpired, setSessionExpired] = useState(false);
 
-  // Check authentication state
+  // Restore session on mount (no Firebase listener needed)
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser) {
-        const profile = await getCurrentUserProfile();
-        setUser(profile);
-      } else {
-        setUser(null);
-      }
+    getCurrentUserProfile().then((profile) => {
+      setUser(profile);
       setLoading(false);
     });
-
-    return () => unsubscribe();
   }, []);
 
   // Track user activity for session timeout
@@ -35,13 +30,9 @@ export default function SecureApp() {
       onUserActivity(handleSessionTimeout);
     };
 
-    // Listen for user activity
     const events = ["mousedown", "keydown", "scroll", "touchstart"];
-    events.forEach((event) => window.addEventListener(event, handleActivity));
-
-    return () => {
-      events.forEach((event) => window.removeEventListener(event, handleActivity));
-    };
+    events.forEach((e) => window.addEventListener(e, handleActivity));
+    return () => events.forEach((e) => window.removeEventListener(e, handleActivity));
   }, [user]);
 
   const handleSessionTimeout = () => {
@@ -74,7 +65,6 @@ export default function SecureApp() {
     );
   }
 
-  // Show session expired message
   if (sessionExpired && !user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-4">
@@ -83,7 +73,10 @@ export default function SecureApp() {
             <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-destructive/10 mb-4">
               <Clock size={32} className="text-destructive" />
             </div>
-            <h2 className="text-2xl font-bold text-foreground mb-2" style={{ fontFamily: "'Crimson Pro', serif" }}>
+            <h2
+              className="text-2xl font-bold text-foreground mb-2"
+              style={{ fontFamily: "'Crimson Pro', serif" }}
+            >
               Session Expired
             </h2>
             <p className="text-muted-foreground mb-6">
@@ -101,7 +94,6 @@ export default function SecureApp() {
     );
   }
 
-  // Show authentication forms
   if (!user) {
     return (
       <LoginForm
@@ -111,6 +103,5 @@ export default function SecureApp() {
     );
   }
 
-  // Show main app with user context
-  return <App currentUser={user} />;
+  return <App currentUser={user} onLogout={handleLogout} />;
 }

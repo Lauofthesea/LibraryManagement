@@ -23,6 +23,8 @@ import {
   ShieldOff,
   ShieldCheck,
   Edit,
+  Shield,
+  Lock,
 } from "lucide-react";
 import {
   BarChart,
@@ -39,14 +41,24 @@ import { User, Book, Loan, Member } from "../types";
 import { getAllBooks, addBook, updateBook, deleteBook } from "../services/bookService";
 import { getAllLoans, issueLoan, returnLoan, getMemberLoans } from "../services/loanService";
 import { getAllMembers, addMember, suspendMember, reinstateMember, deleteMember } from "../services/memberService";
-import { signOutUser } from "../services/authService";
+import { signOutUser } from "../services/mockAuthService";
 import { Toaster, toast } from "sonner";
 import "../utils/debugUtils"; // Load debug utilities
+import { SecurityDashboard } from "../components/security/SecurityDashboard";
+import { PasswordChangeModal } from "../components/security/PasswordChangeModal";
+import {
+  logAuditEvent,
+  logSecurityEvent,
+  checkRateLimit,
+  getSecuritySummary,
+} from "../services/securityService";
+import { checkPasswordExpiry } from "../services/mockAuthService";
 
-type View = "catalog" | "loans" | "members" | "reports";
+type View = "catalog" | "loans" | "members" | "reports" | "security";
 
 interface AppProps {
   currentUser: User;
+  onLogout?: () => void;
 }
 
 // Navigation items - filtered by role in the component
@@ -55,6 +67,7 @@ const librarianNavItems = [
   { id: "loans" as View, icon: BookMarked, label: "Loans" },
   { id: "members" as View, icon: Users, label: "Members" },
   { id: "reports" as View, icon: BarChart2, label: "Reports" },
+  { id: "security" as View, icon: Shield, label: "Security" },
 ];
 
 const studentNavItems = [
@@ -1173,13 +1186,38 @@ function ReportsView({ loans, books }: { loans: Loan[]; books: Book[] }) {
   );
 }
 
-export default function App({ currentUser }: AppProps) {
+export default function App({ currentUser, onLogout }: AppProps) {
   const [view, setView] = useState<View>("catalog");
   const [search, setSearch] = useState("");
   const [booksData, setBooksData] = useState<Book[]>([]);
   const [loansData, setLoansData] = useState<Loan[]>([]);
   const [membersData, setMembersData] = useState<Member[]>([]);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [securitySummary, setSecuritySummary] = useState(getSecuritySummary());
+
+  // ISO 27001 A.9.4.3 — Check password expiry on mount
+  useEffect(() => {
+    if (checkPasswordExpiry(currentUser)) {
+      setShowPasswordModal(true);
+    }
+    // Log app access
+    logAuditEvent({
+      userId: currentUser.uid,
+      userName: currentUser.displayName,
+      action: "app_accessed",
+      resourceType: "system",
+      details: { role: currentUser.role },
+      severity: "info",
+      outcome: "success",
+    });
+  }, []);
+
+  // Refresh security summary periodically
+  useEffect(() => {
+    const interval = setInterval(() => setSecuritySummary(getSecuritySummary()), 15000);
+    return () => clearInterval(interval);
+  }, []);
 
   // Load data from Firebase on mount
   useEffect(() => {
@@ -1190,6 +1228,11 @@ export default function App({ currentUser }: AppProps) {
 
   const loadBooks = async () => {
     try {
+      // ISO 27001 A.9.1 — Rate limit data reads
+      if (!checkRateLimit("data_read", currentUser.uid)) {
+        toast.error("Too many requests. Please slow down.");
+        return;
+      }
       const data = await getAllBooks();
       if (data.length > 0) {
         setBooksData(data);
@@ -1201,6 +1244,7 @@ export default function App({ currentUser }: AppProps) {
 
   const loadLoans = async () => {
     try {
+      if (!checkRateLimit("data_read", currentUser.uid)) return;
       const data = await getAllLoans();
       if (data.length > 0) {
         setLoansData(data);
@@ -1212,6 +1256,7 @@ export default function App({ currentUser }: AppProps) {
 
   const loadMembers = async () => {
     try {
+      if (!checkRateLimit("data_read", currentUser.uid)) return;
       const data = await getAllMembers();
       if (data.length > 0) {
         setMembersData(data);
@@ -1236,9 +1281,20 @@ export default function App({ currentUser }: AppProps) {
 
   const handleLogout = async () => {
     try {
+      // ISO 27001 A.12.4 — audit the logout
+      logAuditEvent({
+        userId: currentUser.uid,
+        userName: currentUser.displayName,
+        action: "logout",
+        resourceType: "auth",
+        details: { initiatedBy: "user" },
+        severity: "info",
+        outcome: "success",
+      });
       await signOutUser();
       toast.success("Logged out successfully");
       setShowLogoutModal(false);
+      onLogout?.();
     } catch (error) {
       toast.error("Failed to logout");
     }
@@ -1247,6 +1303,20 @@ export default function App({ currentUser }: AppProps) {
   return (
     <div className="flex h-screen overflow-hidden bg-background" style={{ fontFamily: "'Nunito', sans-serif" }}>
       <Toaster position="top-right" richColors />
+
+      {/* ISO 27001 A.9.4.3 — Forced password change on expiry */}
+      {showPasswordModal && (
+        <PasswordChangeModal
+          user={currentUser}
+          forced={checkPasswordExpiry(currentUser) || !!currentUser.mustChangePassword}
+          onClose={() => setShowPasswordModal(false)}
+          onSuccess={() => {
+            setShowPasswordModal(false);
+            toast.success("Password changed successfully");
+          }}
+        />
+      )}
+
       {showLogoutModal && (
         <LogoutModal 
           onClose={() => setShowLogoutModal(false)} 
@@ -1283,12 +1353,25 @@ export default function App({ currentUser }: AppProps) {
                     {overdueCount}
                   </span>
                 )}
+                {item.id === "security" && securitySummary.openIncidents > 0 && (
+                  <span className="ml-auto bg-amber-500 text-white text-xs rounded-full px-1.5 py-0.5 font-mono">
+                    {securitySummary.openIncidents}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
-        <div className="px-4 py-4">
+        <div className="px-4 py-4 flex flex-col gap-2">
+          {/* ISO 27001 A.9.4.3 — Password change shortcut */}
+          <button
+            onClick={() => setShowPasswordModal(true)}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded border border-sidebar-border text-xs text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-sidebar-accent/50 transition-colors"
+          >
+            <Lock size={13} />
+            Change Password
+          </button>
           <button
             onClick={() => setShowLogoutModal(true)}
             className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded border border-sidebar-border text-sm text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-sidebar-accent/50 transition-colors"
@@ -1351,6 +1434,8 @@ export default function App({ currentUser }: AppProps) {
           {view === "loans" && <LoansView search={search} loans={filteredLoansData} books={booksData} members={membersData} currentUser={currentUser} onRefresh={() => { loadLoans(); loadBooks(); }} />}
           {view === "members" && isLibrarian && <MembersView search={search} members={membersData} currentUser={currentUser} onRefresh={loadMembers} />}
           {view === "reports" && isLibrarian && <ReportsView loans={loansData} books={booksData} />}
+          {/* ISO 27001 — Security & Compliance Dashboard */}
+          {view === "security" && isLibrarian && <SecurityDashboard currentUser={currentUser} />}
         </main>
       </div>
     </div>
