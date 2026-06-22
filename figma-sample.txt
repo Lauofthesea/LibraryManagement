@@ -1,0 +1,2476 @@
+import { useState, useRef, useEffect } from "react";
+import {
+  BookOpen, Users, ClipboardList, BarChart2, Search, Bell,
+  BookMarked, AlertCircle, CheckCircle2, Clock, RotateCcw,
+  Plus, Filter, Download, LogOut, X, ChevronDown, Trash2,
+  Ban, MoreHorizontal, Mail, Calendar, BookCopy, ShieldOff,
+  ShieldCheck, Settings, Bookmark, History, ChevronRight,
+  Send, Check, Package, BellRing, Info, Phone, Upload,
+  Sun, Moon, Lock, Smartphone,
+} from "lucide-react";
+import {
+  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line,
+} from "recharts";
+
+// ── Types ─────────────────────────────────────────────────────
+type View = "catalog" | "loans" | "members" | "reports" | "requests";
+type MemberView = "home" | "mybooks" | "history" | "browse";
+type LoanStatus = "active" | "overdue" | "returned";
+type MemberStatus = "active" | "overdue" | "suspended";
+type Role = "admin" | "member";
+type RequestStatus = "pending" | "accepted" | "rejected" | "fulfilled" | "cancelled";
+type ReservationStatus = "waiting" | "ready" | "claimed" | "cancelled" | "expired";
+
+interface Book {
+  id: string; title: string; author: string; genre: string;
+  year: number; copies: number; available: number; dewey: string;
+  cover?: string; synopsis?: string;
+}
+interface Loan {
+  id: string; member: string; memberId: string; book: string; bookId: string;
+  due: string; issued: string; status: LoanStatus;
+}
+interface Member {
+  id: string; name: string; email: string; phone?: string; joined: string;
+  loans: number; active: number; status: MemberStatus;
+}
+interface BorrowRequest {
+  id: string;
+  memberId: string; memberName: string;
+  bookId: string; bookTitle: string;
+  requestedAt: string;
+  status: RequestStatus;
+  pickupBy?: string;
+}
+interface Reservation {
+  id: string;
+  memberId: string; memberName: string;
+  bookId: string; bookTitle: string;
+  reservedAt: string;
+  status: ReservationStatus;
+  queuePosition: number;
+  claimBy?: string;
+  notifiedAt?: string;
+}
+interface AppNotification {
+  id: string;
+  to: "librarian" | string;
+  type: string;
+  message: string;
+  createdAt: string;
+  read: boolean;
+  relatedBookId?: string;
+  relatedRequestId?: string;
+  relatedReservationId?: string;
+}
+
+// ── Helpers ───────────────────────────────────────────────────
+function todayStr() { return new Date().toISOString().split("T")[0]; }
+function addDays(dateStr: string, days: number) {
+  const d = new Date(dateStr); d.setDate(d.getDate() + days);
+  return d.toISOString().split("T")[0];
+}
+function daysUntil(dateStr: string) {
+  return Math.ceil((new Date(dateStr).getTime() - new Date().getTime()) / 86400000);
+}
+function initials(name: string) { return name.split(" ").map(n => n[0]).join("").slice(0, 2); }
+function useClickOutside(ref: React.RefObject<HTMLElement | null>, cb: () => void) {
+  useEffect(() => {
+    const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) cb(); };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, [ref, cb]);
+}
+function nid() { return `ID-${Date.now()}-${Math.floor(Math.random() * 1000)}`; }
+
+// ── Initial Data ──────────────────────────────────────────────
+const initialBooks: Book[] = [
+  { id: "LB-0041", title: "The Remains of the Day", author: "Kazuo Ishiguro", genre: "Fiction", year: 1989, copies: 3, available: 1, dewey: "823.914",
+    cover: "https://images.unsplash.com/photo-1544947950-fa07a98d237f?w=200&h=280&fit=crop&auto=format",
+    synopsis: "Stevens, a butler of Darlington Hall, sets off on a motoring trip through the English countryside. Quietly devastating, this novel meditates on regret, dignity, and the life half-lived as Stevens weighs loyalty against missed opportunities for love." },
+  { id: "LB-0042", title: "Invisible Cities", author: "Italo Calvino", genre: "Fiction", year: 1972, copies: 2, available: 2, dewey: "853.914",
+    cover: "https://images.unsplash.com/photo-1512820790803-83ca734da794?w=200&h=280&fit=crop&auto=format",
+    synopsis: "Marco Polo describes fifty-five fantastical cities to the aging Kublai Khan. Each city is a meditation on memory, desire, signs, and the dead — Calvino's most lyrical and philosophical masterwork." },
+  { id: "LB-0043", title: "The Structure of Scientific Revolutions", author: "Thomas Kuhn", genre: "Philosophy", year: 1962, copies: 4, available: 3, dewey: "501",
+    cover: "https://images.unsplash.com/photo-1481627834876-b7833e8f5570?w=200&h=280&fit=crop&auto=format",
+    synopsis: "Kuhn introduced the concept of 'paradigm shifts' to explain how science advances not through steady accumulation but via dramatic intellectual revolutions. One of the most cited academic books of the 20th century." },
+  { id: "LB-0044", title: "Middlemarch", author: "George Eliot", genre: "Fiction", year: 1871, copies: 2, available: 0, dewey: "823.8",
+    cover: "https://images.unsplash.com/photo-1495640388908-05fa85288e61?w=200&h=280&fit=crop&auto=format",
+    synopsis: "Set in the fictional English Midlands town of Middlemarch, this sweeping novel follows multiple interwoven lives — idealistic Dorothea Brooke, ambitious doctor Lydgate, and the charming Bulstrode — through love, marriage, politics, and moral failure." },
+  { id: "LB-0045", title: "Ways of Seeing", author: "John Berger", genre: "Art", year: 1972, copies: 5, available: 4, dewey: "701.1",
+    cover: "https://images.unsplash.com/photo-1541961017774-22349e4a1262?w=200&h=280&fit=crop&auto=format",
+    synopsis: "Based on the BBC series, Berger challenges the way we look at art, arguing that our perception is shaped by cultural conditioning. A radical reassessment of Western painting, advertising, and the male gaze." },
+  { id: "LB-0046", title: "The Periodic Table", author: "Primo Levi", genre: "Memoir", year: 1975, copies: 2, available: 1, dewey: "540.92",
+    cover: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&h=280&fit=crop&auto=format",
+    synopsis: "Each chapter named for a chemical element, Levi weaves personal memoir with scientific reflection — from growing up Jewish in fascist Italy, to survival in Auschwitz, to his postwar life as a chemist. Saul Bellow called it the greatest book written by a Holocaust survivor." },
+  { id: "LB-0047", title: "Thinking, Fast and Slow", author: "Daniel Kahneman", genre: "Psychology", year: 2011, copies: 6, available: 2, dewey: "153.4",
+    cover: "https://images.unsplash.com/photo-1516979187457-637abb4f9353?w=200&h=280&fit=crop&auto=format",
+    synopsis: "Nobel laureate Kahneman explains the two systems governing thought: System 1 (fast, intuitive, emotional) and System 2 (slow, deliberate, logical). A landmark study of cognitive biases, decision-making, and how we can think better." },
+  { id: "LB-0048", title: "The Second Sex", author: "Simone de Beauvoir", genre: "Philosophy", year: 1949, copies: 3, available: 3, dewey: "305.4",
+    cover: "https://images.unsplash.com/photo-1476275466078-4007374efbbe?w=200&h=280&fit=crop&auto=format",
+    synopsis: "De Beauvoir's monumental work of feminist philosophy examines how women have been defined as 'the other' throughout history. 'One is not born, but rather becomes, a woman' — the founding text of modern feminism." },
+  { id: "LB-0049", title: "Gödel, Escher, Bach", author: "Douglas Hofstadter", genre: "Science", year: 1979, copies: 2, available: 0, dewey: "510",
+    cover: "https://images.unsplash.com/photo-1509228468518-180dd4864904?w=200&h=280&fit=crop&auto=format",
+    synopsis: "A Pulitzer Prize-winning tour de force exploring self-reference, recursion, and consciousness through the work of mathematician Gödel, artist Escher, and composer Bach. One of the most original intellectual adventures ever published." },
+  { id: "LB-0050", title: "Notes from Underground", author: "Fyodor Dostoevsky", genre: "Fiction", year: 1864, copies: 4, available: 4, dewey: "891.73",
+    cover: "https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?w=200&h=280&fit=crop&auto=format",
+    synopsis: "The spiteful, self-contradictory Underground Man rails against rationalism, utopian idealism, and free will in this proto-existentialist novella — a direct precursor to Dostoevsky's great novels and a founding text of modern alienation." },
+];
+
+const initialLoans: Loan[] = [
+  { id: "LN-2847", member: "Margaret Osei-Bonsu", memberId: "MB-119", book: "Middlemarch", bookId: "LB-0044", due: "2026-06-24", issued: "2026-06-10", status: "active" },
+  { id: "LN-2848", member: "Tomás Ibarra", memberId: "MB-083", book: "Gödel, Escher, Bach", bookId: "LB-0049", due: "2026-06-12", issued: "2026-05-29", status: "overdue" },
+  { id: "LN-2849", member: "Yuki Tanaka", memberId: "MB-204", book: "Thinking, Fast and Slow", bookId: "LB-0047", due: "2026-06-30", issued: "2026-06-16", status: "active" },
+  { id: "LN-2850", member: "Chidera Aneke", memberId: "MB-057", book: "The Remains of the Day", bookId: "LB-0041", due: "2026-06-08", issued: "2026-05-25", status: "overdue" },
+  { id: "LN-2851", member: "Priya Nair", memberId: "MB-172", book: "Ways of Seeing", bookId: "LB-0045", due: "2026-07-01", issued: "2026-06-17", status: "active" },
+  { id: "LN-2852", member: "Lars Eriksson", memberId: "MB-031", book: "Thinking, Fast and Slow", bookId: "LB-0047", due: "2026-07-03", issued: "2026-06-19", status: "active" },
+  { id: "LN-2853", member: "Adaeze Onyekachi", memberId: "MB-198", book: "The Periodic Table", bookId: "LB-0046", due: "2026-06-15", issued: "2026-06-01", status: "returned" },
+  { id: "LN-2854", member: "Henrique Monteiro", memberId: "MB-144", book: "The Structure of Scientific Revolutions", bookId: "LB-0043", due: "2026-06-28", issued: "2026-06-14", status: "active" },
+  { id: "LN-2831", member: "Priya Nair", memberId: "MB-172", book: "Invisible Cities", bookId: "LB-0042", due: "2026-05-10", issued: "2026-04-26", status: "returned" },
+  { id: "LN-2812", member: "Priya Nair", memberId: "MB-172", book: "Notes from Underground", bookId: "LB-0050", due: "2026-04-02", issued: "2026-03-19", status: "returned" },
+];
+
+const initialMembers: Member[] = [
+  { id: "MB-031", name: "Lars Eriksson", email: "l.eriksson@mail.se", phone: "+46 70 123 4567", joined: "2024-03-12", loans: 18, active: 1, status: "active" },
+  { id: "MB-057", name: "Chidera Aneke", email: "chidera.a@outlook.com", phone: "+234 801 234 5678", joined: "2023-09-05", loans: 34, active: 1, status: "overdue" },
+  { id: "MB-083", name: "Tomás Ibarra", email: "t.ibarra@correo.mx", phone: "+52 55 1234 5678", joined: "2023-11-20", loans: 27, active: 1, status: "overdue" },
+  { id: "MB-119", name: "Margaret Osei-Bonsu", email: "m.osei@gmail.com", phone: "+233 24 987 6543", joined: "2024-01-08", loans: 9, active: 1, status: "active" },
+  { id: "MB-144", name: "Henrique Monteiro", email: "henrique.m@email.pt", phone: "+351 91 234 5678", joined: "2022-06-14", loans: 52, active: 1, status: "active" },
+  { id: "MB-172", name: "Priya Nair", email: "priya.nair@domain.in", phone: "+91 98765 43210", joined: "2025-02-01", loans: 6, active: 1, status: "active" },
+  { id: "MB-198", name: "Adaeze Onyekachi", email: "adaeze.o@webmail.ng", phone: "+234 802 345 6789", joined: "2023-07-19", loans: 41, active: 0, status: "active" },
+  { id: "MB-204", name: "Yuki Tanaka", email: "y.tanaka@post.jp", phone: "+81 90 1234 5678", joined: "2024-08-22", loans: 13, active: 1, status: "active" },
+  { id: "MB-250", name: "Sofia Reyes", email: "sofia.reyes@mail.com", phone: "+34 612 345 678", joined: "2025-08-15", loans: 4, active: 0, status: "active" },
+];
+
+const initialBorrowRequests: BorrowRequest[] = [
+  { id: "REQ-001", memberId: "MB-172", memberName: "Priya Nair", bookId: "LB-0050", bookTitle: "Notes from Underground", requestedAt: "2026-06-19", status: "pending" },
+  { id: "REQ-002", memberId: "MB-250", memberName: "Sofia Reyes", bookId: "LB-0048", bookTitle: "The Second Sex", requestedAt: "2026-06-20", status: "pending" },
+];
+
+const initialReservations: Reservation[] = [
+  { id: "RES-001", memberId: "MB-172", memberName: "Priya Nair", bookId: "LB-0044", bookTitle: "Middlemarch", reservedAt: "2026-06-15", status: "waiting", queuePosition: 1 },
+  { id: "RES-002", memberId: "MB-250", memberName: "Sofia Reyes", bookId: "LB-0049", bookTitle: "Gödel, Escher, Bach", reservedAt: "2026-06-18", status: "waiting", queuePosition: 1 },
+  { id: "RES-003", memberId: "MB-204", memberName: "Yuki Tanaka", bookId: "LB-0044", bookTitle: "Middlemarch", reservedAt: "2026-06-16", status: "waiting", queuePosition: 2 },
+];
+
+const initialNotifications: AppNotification[] = [
+  { id: "NOTIF-001", to: "librarian", type: "borrow_request", message: "Priya Nair has requested to borrow \"Notes from Underground\".", createdAt: "2026-06-19", read: false, relatedBookId: "LB-0050", relatedRequestId: "REQ-001" },
+  { id: "NOTIF-002", to: "librarian", type: "borrow_request", message: "Sofia Reyes has requested to borrow \"The Second Sex\".", createdAt: "2026-06-20", read: false, relatedBookId: "LB-0048", relatedRequestId: "REQ-002" },
+];
+
+const loansByMonth = [
+  { month: "Jan", issued: 112, returned: 98 },
+  { month: "Feb", issued: 134, returned: 121 },
+  { month: "Mar", issued: 148, returned: 140 },
+  { month: "Apr", issued: 129, returned: 118 },
+  { month: "May", issued: 156, returned: 145 },
+  { month: "Jun", issued: 84, returned: 71 },
+];
+const genreData = [
+  { genre: "Fiction", count: 312 }, { genre: "Science", count: 187 },
+  { genre: "Philosophy", count: 143 }, { genre: "History", count: 98 },
+  { genre: "Art", count: 76 }, { genre: "Memoir", count: 61 },
+];
+const GENRES = ["Fiction", "Science", "Philosophy", "History", "Art", "Memoir", "Psychology", "Biography", "Technology", "Other"];
+
+// ── Shared UI ─────────────────────────────────────────────────
+function Modal({ title, onClose, children, size = "md" }: {
+  title: string; onClose: () => void; children: React.ReactNode; size?: "md" | "lg";
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+      <div className={`relative bg-card border border-border rounded-xl shadow-2xl w-full z-10 max-h-[90vh] flex flex-col ${size === "lg" ? "max-w-2xl" : "max-w-md"}`}>
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border shrink-0">
+          <h3 className="font-semibold text-foreground" style={{ fontFamily: "'Crimson Pro', serif", fontSize: "1.2rem" }}>{title}</h3>
+          <button onClick={onClose} className="p-1.5 rounded hover:bg-secondary transition-colors text-muted-foreground hover:text-foreground"><X size={16} /></button>
+        </div>
+        <div className="px-6 py-5 overflow-y-auto [&::-webkit-scrollbar]:hidden">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className="text-xs font-mono uppercase tracking-wider text-muted-foreground">{label}</label>
+      {children}
+    </div>
+  );
+}
+
+const inputCls = "w-full px-3 py-2 rounded border border-border bg-input-background text-sm text-foreground placeholder:text-muted-foreground outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/20 transition";
+
+function StatusBadge({ status }: { status: string }) {
+  const map: Record<string, { cls: string; icon: React.ReactNode }> = {
+    active:    { cls: "bg-emerald-100 text-emerald-800", icon: <Clock size={11} /> },
+    overdue:   { cls: "bg-red-100 text-red-700",         icon: <AlertCircle size={11} /> },
+    returned:  { cls: "bg-stone-200 text-stone-600",     icon: <CheckCircle2 size={11} /> },
+    suspended: { cls: "bg-amber-100 text-amber-700",     icon: <Ban size={11} /> },
+    pending:   { cls: "bg-blue-100 text-blue-700",       icon: <Clock size={11} /> },
+    accepted:  { cls: "bg-emerald-100 text-emerald-700", icon: <CheckCircle2 size={11} /> },
+    rejected:  { cls: "bg-red-100 text-red-700",         icon: <X size={11} /> },
+    fulfilled: { cls: "bg-stone-200 text-stone-600",     icon: <Check size={11} /> },
+    cancelled: { cls: "bg-stone-200 text-stone-500",     icon: <Ban size={11} /> },
+    waiting:   { cls: "bg-amber-100 text-amber-700",     icon: <Clock size={11} /> },
+    ready:     { cls: "bg-emerald-100 text-emerald-700", icon: <BellRing size={11} /> },
+    claimed:   { cls: "bg-stone-200 text-stone-600",     icon: <Package size={11} /> },
+    expired:   { cls: "bg-red-100 text-red-600",         icon: <AlertCircle size={11} /> },
+  };
+  const s = map[status] ?? map.active;
+  return (
+    <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-xs font-mono font-medium ${s.cls}`}>
+      {s.icon}{status}
+    </span>
+  );
+}
+
+function StatCard({ label, value, sub, icon: Icon, accent = false }: {
+  label: string; value: string | number; sub?: string; icon: React.ElementType; accent?: boolean;
+}) {
+  return (
+    <div className={`rounded-lg border border-border p-5 flex flex-col gap-3 ${accent ? "bg-primary text-primary-foreground" : "bg-card text-card-foreground"}`}>
+      <div className="flex items-center justify-between">
+        <span className={`text-xs font-mono uppercase tracking-widest ${accent ? "text-primary-foreground/60" : "text-muted-foreground"}`}>{label}</span>
+        <div className={`w-8 h-8 rounded flex items-center justify-center ${accent ? "bg-white/10" : "bg-secondary"}`}>
+          <Icon size={16} className={accent ? "text-primary-foreground/80" : "text-muted-foreground"} />
+        </div>
+      </div>
+      <div>
+        <p className="text-3xl font-semibold" style={{ fontFamily: "'Crimson Pro', serif" }}>{value}</p>
+        {sub && <p className={`text-xs mt-1 ${accent ? "text-primary-foreground/60" : "text-muted-foreground"}`}>{sub}</p>}
+      </div>
+    </div>
+  );
+}
+
+// ── Settings Modal ─────────────────────────────────────────────
+function SettingsModal({ onClose, darkMode, setDarkMode, currentName, onSaveName }: {
+  onClose: () => void;
+  darkMode: boolean;
+  setDarkMode: (v: boolean) => void;
+  currentName: string;
+  onSaveName: (name: string) => void;
+}) {
+  const [tab, setTab] = useState<"appearance" | "account">("appearance");
+  const [name, setName] = useState(currentName);
+  const [nameSaved, setNameSaved] = useState(false);
+  const [email, setEmail] = useState("");
+  const [emailSaved, setEmailSaved] = useState(false);
+  const [phone, setPhone] = useState("");
+  const [phoneSaved, setPhoneSaved] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState("");
+  const [avatarPreview, setAvatarPreview] = useState("");
+  const avatarFileRef = useRef<HTMLInputElement>(null);
+  const [oldPass, setOldPass] = useState("");
+  const [newPass, setNewPass] = useState("");
+  const [confirmPass, setConfirmPass] = useState("");
+  const [passSaved, setPassSaved] = useState(false);
+  const [passError, setPassError] = useState("");
+
+  const handleAvatarFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) { const url = URL.createObjectURL(file); setAvatarUrl(url); setAvatarPreview(url); }
+  };
+  const handleAvatarUrl = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setAvatarUrl(e.target.value); setAvatarPreview(e.target.value);
+  };
+
+  const saveName = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (name.trim()) {
+      onSaveName(name.trim());
+      setNameSaved(true);
+      setTimeout(() => setNameSaved(false), 2500);
+    }
+  };
+
+  const savePass = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassError("");
+    if (oldPass !== "library123" && oldPass !== "member123") {
+      setPassError("Current password is incorrect.");
+      return;
+    }
+    if (newPass.length < 6) {
+      setPassError("New password must be at least 6 characters.");
+      return;
+    }
+    if (newPass !== confirmPass) {
+      setPassError("Passwords do not match.");
+      return;
+    }
+    setPassSaved(true);
+    setOldPass(""); setNewPass(""); setConfirmPass("");
+    setTimeout(() => setPassSaved(false), 2500);
+  };
+
+  return (
+    <Modal title="Settings" onClose={onClose} size="lg">
+      <div className="flex flex-col gap-5 -mt-1">
+        <div className="flex gap-2">
+          {([
+            { id: "appearance" as const, label: "Appearance", icon: Sun },
+            { id: "account" as const, label: "Account", icon: Users },
+          ]).map(t => (
+            <button key={t.id} onClick={() => setTab(t.id)}
+              className={`flex items-center gap-2 px-4 py-2 rounded text-sm font-medium transition-colors ${tab === t.id ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:bg-secondary"}`}>
+              <t.icon size={14} />{t.label}
+            </button>
+          ))}
+        </div>
+
+        {tab === "appearance" && (
+          <div className="flex flex-col gap-4">
+            <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Theme</p>
+            <div className="grid grid-cols-2 gap-3">
+              {([
+                { value: false, label: "Light", icon: Sun, desc: "Default light interface" },
+                { value: true, label: "Dark", icon: Moon, desc: "Dark mode" },
+              ] as const).map(opt => (
+                <button key={String(opt.value)} onClick={() => setDarkMode(opt.value)}
+                  className={`flex flex-col items-center gap-3 p-5 rounded-xl border-2 transition-all ${darkMode === opt.value ? "border-primary bg-primary/5 ring-1 ring-primary/20" : "border-border hover:border-primary/30 bg-card"}`}>
+                  <opt.icon size={22} className={darkMode === opt.value ? "text-primary" : "text-muted-foreground"} />
+                  <div className="text-center">
+                    <p className={`text-sm font-semibold ${darkMode === opt.value ? "text-primary" : "text-foreground"}`}>{opt.label}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">{opt.desc}</p>
+                  </div>
+                  {darkMode === opt.value && <div className="w-2 h-2 rounded-full bg-primary" />}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === "account" && (
+          <div className="flex flex-col gap-6">
+            {/* Avatar */}
+            <div className="flex flex-col gap-3">
+              <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Profile Photo</p>
+              <div className="flex items-center gap-4">
+                <div className="w-16 h-16 rounded-full overflow-hidden bg-primary/10 border border-border flex items-center justify-center shrink-0">
+                  {avatarPreview
+                    ? <img src={avatarPreview} alt="Avatar" className="w-full h-full object-cover" />
+                    : <span className="text-xl font-semibold text-primary">{name.split(" ").map(n => n[0]).join("").slice(0, 2).toUpperCase()}</span>}
+                </div>
+                <div className="flex flex-col gap-2 flex-1">
+                  <input className={inputCls} placeholder="https://... (paste image URL)" value={avatarUrl.startsWith("blob:") ? "" : avatarUrl} onChange={handleAvatarUrl} />
+                  <button type="button" onClick={() => avatarFileRef.current?.click()}
+                    className="flex items-center justify-center gap-2 px-3 py-2 rounded border border-dashed border-border text-xs text-muted-foreground hover:text-foreground hover:border-primary/40 hover:bg-secondary/50 transition-all">
+                    <Upload size={13} /> Upload photo
+                  </button>
+                  <input ref={avatarFileRef} type="file" accept="image/*" className="hidden" onChange={handleAvatarFile} />
+                </div>
+              </div>
+              {avatarPreview && (
+                <button type="button" onClick={() => { setAvatarUrl(""); setAvatarPreview(""); }}
+                  className="text-xs text-destructive hover:text-destructive/80 transition-colors w-fit">Remove photo</button>
+              )}
+            </div>
+
+            <div className="border-t border-border" />
+
+            <form onSubmit={saveName} className="flex flex-col gap-3">
+              <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Display Name</p>
+              <div className="flex gap-2">
+                <input className={`${inputCls} flex-1`} value={name} onChange={e => setName(e.target.value)} placeholder="Your display name" />
+                <button type="submit" className="px-4 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity font-medium whitespace-nowrap">Save Name</button>
+              </div>
+              {nameSaved && <p className="text-xs text-emerald-600 font-medium flex items-center gap-1.5"><CheckCircle2 size={12} /> Name updated successfully!</p>}
+            </form>
+
+            <form onSubmit={(e) => { e.preventDefault(); setEmailSaved(true); setTimeout(() => setEmailSaved(false), 2500); }} className="flex flex-col gap-3">
+              <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Email Address</p>
+              <div className="flex gap-2">
+                <input className={`${inputCls} flex-1`} value={email} onChange={e => setEmail(e.target.value)} placeholder="your@email.com" type="email" />
+                <button type="submit" className="px-4 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity font-medium whitespace-nowrap">Save</button>
+              </div>
+              {emailSaved && <p className="text-xs text-emerald-600 font-medium flex items-center gap-1.5"><CheckCircle2 size={12} /> Email updated!</p>}
+            </form>
+
+            <form onSubmit={(e) => { e.preventDefault(); setPhoneSaved(true); setTimeout(() => setPhoneSaved(false), 2500); }} className="flex flex-col gap-3">
+              <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Phone Number</p>
+              <div className="flex gap-2">
+                <input className={`${inputCls} flex-1`} value={phone} onChange={e => setPhone(e.target.value)} placeholder="+1 234 567 8900" type="tel" />
+                <button type="submit" className="px-4 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity font-medium whitespace-nowrap">Save</button>
+              </div>
+              {phoneSaved && <p className="text-xs text-emerald-600 font-medium flex items-center gap-1.5"><CheckCircle2 size={12} /> Phone number updated!</p>}
+            </form>
+
+            <div className="border-t border-border" />
+
+            <form onSubmit={savePass} className="flex flex-col gap-3">
+              <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Change Password</p>
+              <Field label="Current Password">
+                <input className={inputCls} type="password" placeholder="••••••••" value={oldPass} onChange={e => { setOldPass(e.target.value); setPassError(""); }} autoComplete="current-password" />
+              </Field>
+              <Field label="New Password">
+                <input className={inputCls} type="password" placeholder="••••••••" value={newPass} onChange={e => { setNewPass(e.target.value); setPassError(""); }} autoComplete="new-password" />
+              </Field>
+              <Field label="Confirm New Password">
+                <input className={inputCls} type="password" placeholder="••••••••" value={confirmPass} onChange={e => { setConfirmPass(e.target.value); setPassError(""); }} autoComplete="new-password" />
+              </Field>
+              {passError && <p className="text-xs text-destructive font-mono">{passError}</p>}
+              {passSaved && <p className="text-xs text-emerald-600 font-medium flex items-center gap-1.5"><CheckCircle2 size={12} /> Password updated successfully!</p>}
+              <button type="submit" className="px-4 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity font-medium w-fit">Update Password</button>
+            </form>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ── Book Detail Modal ─────────────────────────────────────────
+function BookDetailModal({ book, memberId, memberName, borrowRequests, reservations, onClose, onRequestBorrow, onReserve, onCancelRequest, onCancelReservation }: {
+  book: Book; memberId: string; memberName: string;
+  borrowRequests: BorrowRequest[]; reservations: Reservation[];
+  onClose: () => void;
+  onRequestBorrow: (bookId: string) => void;
+  onReserve: (bookId: string) => void;
+  onCancelRequest: (reqId: string) => void;
+  onCancelReservation: (resId: string) => void;
+}) {
+  const myRequest = borrowRequests.find(r => r.bookId === book.id && r.memberId === memberId && (r.status === "pending" || r.status === "accepted"));
+  const myReservation = reservations.find(r => r.bookId === book.id && r.memberId === memberId && (r.status === "waiting" || r.status === "ready"));
+  const queueForBook = reservations.filter(r => r.bookId === book.id && r.status === "waiting").sort((a, b) => a.queuePosition - b.queuePosition);
+
+  return (
+    <Modal title="" onClose={onClose} size="lg">
+      <div className="flex flex-col gap-6 -mt-2">
+        <div className="flex justify-center">
+          <div className="w-36 h-52 rounded-xl overflow-hidden bg-secondary shadow-lg">
+            {book.cover
+              ? <img src={book.cover} alt={book.title} className="w-full h-full object-cover" />
+              : <div className="w-full h-full flex items-center justify-center"><BookOpen size={40} className="text-muted-foreground/30" /></div>}
+          </div>
+        </div>
+        <div className="text-center">
+          <h2 className="text-2xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>{book.title}</h2>
+          <p className="text-muted-foreground mt-1">{book.author} · {book.year}</p>
+          <div className="flex items-center justify-center gap-2 mt-3">
+            <span className="px-2.5 py-1 rounded bg-secondary text-xs text-muted-foreground">{book.genre}</span>
+            <span className="text-xs font-mono text-muted-foreground">Dewey {book.dewey}</span>
+            <span className={`px-2.5 py-1 rounded text-xs font-mono font-medium ${book.available > 0 ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
+              {book.available > 0 ? `${book.available} available` : "All copies out"}
+            </span>
+          </div>
+          {queueForBook.length > 0 && (
+            <p className="text-xs text-muted-foreground mt-2">{queueForBook.length} person{queueForBook.length > 1 ? "s" : ""} in queue</p>
+          )}
+        </div>
+        {book.synopsis && (
+          <div>
+            <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground mb-2">Synopsis</p>
+            <p className="text-sm text-foreground leading-relaxed">{book.synopsis}</p>
+          </div>
+        )}
+        <div className="flex gap-3 pt-1 border-t border-border">
+          {book.available > 0 ? (
+            myRequest ? (
+              <div className="flex-1 flex flex-col gap-2">
+                <div className="flex items-center gap-2 px-4 py-3 rounded-lg bg-blue-50 border border-blue-200">
+                  <Clock size={14} className="text-blue-600 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium text-blue-800">Request {myRequest.status}</p>
+                    {myRequest.pickupBy && <p className="text-xs text-blue-600">Pick up by {myRequest.pickupBy}</p>}
+                  </div>
+                  <StatusBadge status={myRequest.status} />
+                </div>
+                {myRequest.status === "pending" && (
+                  <button onClick={() => { onCancelRequest(myRequest.id); onClose(); }}
+                    className="w-full py-2 rounded border border-destructive/30 text-destructive text-sm hover:bg-destructive/10 transition-colors">
+                    Cancel Request
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button onClick={() => { onRequestBorrow(book.id); onClose(); }}
+                className="flex-1 flex items-center justify-center gap-2 py-3 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity">
+                <Send size={14} /> Request to Borrow
+              </button>
+            )
+          ) : (
+            myReservation ? (
+              <div className="flex-1 flex flex-col gap-2">
+                <div className={`flex items-center gap-2 px-4 py-3 rounded-lg border ${myReservation.status === "ready" ? "bg-emerald-50 border-emerald-200" : "bg-amber-50 border-amber-200"}`}>
+                  <BellRing size={14} className={myReservation.status === "ready" ? "text-emerald-600" : "text-amber-600"} />
+                  <div className="flex-1 min-w-0">
+                    <p className={`text-sm font-medium ${myReservation.status === "ready" ? "text-emerald-800" : "text-amber-800"}`}>
+                      {myReservation.status === "ready" ? "Book is ready for pickup!" : `#${myReservation.queuePosition} in queue`}
+                    </p>
+                    {myReservation.claimBy && <p className={`text-xs ${myReservation.status === "ready" ? "text-emerald-600" : "text-amber-600"}`}>Claim by {myReservation.claimBy}</p>}
+                  </div>
+                  <StatusBadge status={myReservation.status} />
+                </div>
+                <button onClick={() => { onCancelReservation(myReservation.id); onClose(); }}
+                  className="w-full py-2 rounded border border-destructive/30 text-destructive text-sm hover:bg-destructive/10 transition-colors">
+                  Cancel Reservation
+                </button>
+              </div>
+            ) : (
+              <button onClick={() => { onReserve(book.id); onClose(); }}
+                className="flex-1 flex items-center justify-center gap-2 py-3 rounded-lg bg-accent text-accent-foreground text-sm font-medium hover:opacity-90 transition-opacity">
+                <Bookmark size={14} /> Reserve Book
+              </button>
+            )
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════
+// ADMIN COMPONENTS
+// ══════════════════════════════════════════════════════════════
+
+function UserMenu({ onLogout, onOpenSettings, notifications, onMarkAllRead, adminName }: {
+  onLogout: () => void;
+  onOpenSettings: () => void;
+  notifications: AppNotification[];
+  onMarkAllRead: () => void;
+  adminName: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [showNotifs, setShowNotifs] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const nRef = useRef<HTMLDivElement>(null);
+  useClickOutside(ref, () => setOpen(false));
+  useClickOutside(nRef, () => setShowNotifs(false));
+
+  const libNotifs = notifications.filter(n => n.to === "librarian");
+  const unread = libNotifs.filter(n => !n.read).length;
+  const nameInitials = adminName.split(" ").map(n => n[0]).join("").slice(0, 2).toUpperCase();
+
+  return (
+    <div className="flex items-center gap-2">
+      <div className="relative" ref={nRef}>
+        <button onClick={() => setShowNotifs(v => !v)} className="relative p-2 rounded hover:bg-secondary transition-colors">
+          <Bell size={16} className="text-muted-foreground" />
+          {unread > 0 && <span className="absolute top-1 right-1 w-4 h-4 bg-destructive text-destructive-foreground text-xs rounded-full flex items-center justify-center font-bold">!</span>}
+        </button>
+        {showNotifs && (
+          <div className="absolute right-0 top-full mt-2 w-80 bg-card border border-border rounded-xl shadow-xl z-50 overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <p className="text-sm font-medium text-foreground">Notifications</p>
+              {unread > 0 && <button onClick={onMarkAllRead} className="text-xs text-muted-foreground hover:text-primary transition-colors font-mono">Mark all read</button>}
+            </div>
+            <div className="max-h-72 overflow-y-auto [&::-webkit-scrollbar]:hidden">
+              {libNotifs.length === 0
+                ? <p className="text-sm text-muted-foreground px-4 py-6 text-center">No notifications.</p>
+                : libNotifs.slice().reverse().map(n => (
+                  <div key={n.id} className={`px-4 py-3 border-b border-border last:border-0 ${!n.read ? "bg-primary/5" : ""}`}>
+                    <p className="text-xs text-foreground leading-relaxed">{n.message}</p>
+                    <p className="text-xs text-muted-foreground font-mono mt-1">{n.createdAt}</p>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="w-px h-6 bg-border" />
+      <div className="relative" ref={ref}>
+        <button onClick={() => setOpen(v => !v)} className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg hover:bg-secondary transition-colors">
+          <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-xs font-semibold text-primary-foreground">{nameInitials}</div>
+          <div className="text-left hidden sm:block">
+            <p className="text-xs font-medium text-foreground leading-none">{adminName}</p>
+            <p className="text-xs text-muted-foreground font-mono mt-0.5">Head Librarian</p>
+          </div>
+          <ChevronDown size={13} className={`text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
+        </button>
+        {open && (
+          <div className="absolute right-0 top-full mt-2 w-56 bg-card border border-border rounded-xl shadow-xl py-1.5 z-50">
+            <div className="px-4 py-3 border-b border-border mb-1">
+              <p className="text-sm font-medium text-foreground">{adminName}</p>
+              <p className="text-xs text-primary mt-0.5">Head Librarian</p>
+              <p className="text-xs text-muted-foreground mt-1">k.rowe@athenaeum.lib</p>
+            </div>
+            <button onClick={() => { setOpen(false); onOpenSettings(); }} className="w-full flex items-center gap-3 px-4 py-2 text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors">
+              <Settings size={14} />
+              <span className="text-sm">Settings</span>
+            </button>
+            <div className="border-t border-border mt-1 pt-1">
+              <button onClick={() => { setOpen(false); onLogout(); }} className="w-full flex items-center gap-3 px-4 py-2 text-destructive hover:bg-destructive/10 transition-colors">
+                <LogOut size={14} />
+                <span className="text-sm">Sign Out</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AddBookModal({ onClose, onAdd, bookCount }: { onClose: () => void; onAdd: (b: Book) => void; bookCount: number }) {
+  const [form, setForm] = useState({ title: "", author: "", genre: "Fiction", year: "", copies: "", dewey: "", cover: "", synopsis: "" });
+  const [coverPreview, setCoverPreview] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
+  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
+    setForm(f => ({ ...f, [k]: e.target.value }));
+
+  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const url = URL.createObjectURL(file);
+      setForm(f => ({ ...f, cover: url }));
+      setCoverPreview(url);
+    }
+  };
+
+  const handleCoverUrl = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setForm(f => ({ ...f, cover: e.target.value }));
+    setCoverPreview(e.target.value);
+  };
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.title || !form.author || !form.copies) return;
+    onAdd({
+      id: `LB-0${51 + bookCount}`,
+      title: form.title, author: form.author, genre: form.genre,
+      year: parseInt(form.year) || new Date().getFullYear(),
+      copies: parseInt(form.copies) || 1,
+      available: parseInt(form.copies) || 1,
+      dewey: form.dewey || "—",
+      cover: form.cover || undefined,
+      synopsis: form.synopsis || undefined,
+    });
+    onClose();
+  };
+
+  return (
+    <Modal title="Add New Book" onClose={onClose} size="lg">
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <Field label="Title"><input className={inputCls} placeholder="Book title" value={form.title} onChange={set("title")} required /></Field>
+        <Field label="Author"><input className={inputCls} placeholder="Author name" value={form.author} onChange={set("author")} required /></Field>
+        <div className="grid grid-cols-2 gap-4">
+          <Field label="Genre"><select className={inputCls} value={form.genre} onChange={set("genre")}>{GENRES.map(g => <option key={g}>{g}</option>)}</select></Field>
+          <Field label="Year"><input className={inputCls} placeholder="e.g. 1984" value={form.year} onChange={set("year")} type="number" /></Field>
+        </div>
+        <Field label="Copies"><input className={inputCls} placeholder="1" value={form.copies} onChange={set("copies")} type="number" min="1" required /></Field>
+
+        {/* Cover photo — URL or file upload */}
+        <Field label="Cover Photo">
+          <div className="flex flex-col gap-2">
+            <input className={inputCls} placeholder="https://... (paste image URL)" value={form.cover.startsWith("blob:") ? "" : form.cover} onChange={handleCoverUrl} />
+            <div className="flex items-center gap-2">
+              <div className="flex-1 h-px bg-border" />
+              <span className="text-xs text-muted-foreground font-mono">or</span>
+              <div className="flex-1 h-px bg-border" />
+            </div>
+            <button type="button" onClick={() => fileRef.current?.click()}
+              className="flex items-center justify-center gap-2 px-4 py-2.5 rounded border border-dashed border-border text-sm text-muted-foreground hover:text-foreground hover:border-primary/40 hover:bg-secondary/50 transition-all">
+              <Upload size={15} /> Upload from computer
+            </button>
+            <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
+            {coverPreview && (
+              <div className="flex items-center gap-3 p-2 bg-secondary/50 rounded-lg border border-border">
+                <img src={coverPreview} alt="Cover preview" className="w-10 h-14 object-cover rounded" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs text-foreground font-medium">Cover preview</p>
+                  <p className="text-xs text-muted-foreground mt-0.5 truncate">{form.cover.startsWith("blob:") ? "Local file" : form.cover}</p>
+                </div>
+                <button type="button" onClick={() => { setForm(f => ({ ...f, cover: "" })); setCoverPreview(""); }}
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors">
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+          </div>
+        </Field>
+
+        <Field label="Synopsis">
+          <textarea className={`${inputCls} resize-none`} placeholder="Brief description of the book..." value={form.synopsis} onChange={set("synopsis")} rows={3} />
+        </Field>
+        <div className="flex gap-3 pt-2">
+          <button type="button" onClick={onClose} className="flex-1 px-4 py-2 rounded border border-border text-sm hover:bg-secondary transition-colors">Cancel</button>
+          <button type="submit" className="flex-1 px-4 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity font-medium">Add Book</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function AddMemberModal({ onClose, onAdd }: { onClose: () => void; onAdd: (m: Member) => void }) {
+  const [form, setForm] = useState({ name: "", email: "", phone: "" });
+  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, [k]: e.target.value }));
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.name || !form.email || !form.phone) return;
+    onAdd({ id: `MB-${300 + Math.floor(Math.random() * 100)}`, name: form.name, email: form.email,
+      phone: form.phone, joined: todayStr(), loans: 0, active: 0, status: "active" });
+    onClose();
+  };
+  return (
+    <Modal title="Register New Member" onClose={onClose}>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <Field label="Full Name"><input className={inputCls} placeholder="Member full name" value={form.name} onChange={set("name")} required /></Field>
+        <Field label="Email Address"><input className={inputCls} placeholder="email@example.com" type="email" value={form.email} onChange={set("email")} required /></Field>
+        <Field label="Phone Number"><input className={inputCls} placeholder="+1 234 567 8900" type="tel" value={form.phone} onChange={set("phone")} required /></Field>
+        <div className="flex gap-3 pt-2">
+          <button type="button" onClick={onClose} className="flex-1 px-4 py-2 rounded border border-border text-sm hover:bg-secondary transition-colors">Cancel</button>
+          <button type="submit" className="flex-1 px-4 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity font-medium">Register Member</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function IssueLoanModal({ books, members, onClose, onAdd }: { books: Book[]; members: Member[]; onClose: () => void; onAdd: (l: Loan) => void }) {
+  const [memberId, setMemberId] = useState("");
+  const [bookId, setBookId] = useState("");
+  const [due, setDue] = useState("");
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const member = members.find(m => m.id === memberId);
+    const book = books.find(b => b.id === bookId);
+    if (!member || !book || !due) return;
+    onAdd({ id: `LN-${2855 + Math.floor(Math.random() * 100)}`, member: member.name, memberId: member.id,
+      book: book.title, bookId: book.id, due, issued: todayStr(), status: "active" });
+    onClose();
+  };
+  return (
+    <Modal title="Issue Loan" onClose={onClose}>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <Field label="Member">
+          <select className={inputCls} value={memberId} onChange={e => setMemberId(e.target.value)} required>
+            <option value="">Select member…</option>
+            {members.filter(m => m.status !== "suspended").map(m => <option key={m.id} value={m.id}>{m.name} ({m.id})</option>)}
+          </select>
+        </Field>
+        <Field label="Book">
+          <select className={inputCls} value={bookId} onChange={e => setBookId(e.target.value)} required>
+            <option value="">Select book…</option>
+            {books.filter(b => b.available > 0).map(b => <option key={b.id} value={b.id}>{b.title} ({b.available} avail.)</option>)}
+          </select>
+        </Field>
+        <Field label="Due Date"><input className={inputCls} type="date" value={due} onChange={e => setDue(e.target.value)} required min={todayStr()} /></Field>
+        <div className="flex gap-3 pt-2">
+          <button type="button" onClick={onClose} className="flex-1 px-4 py-2 rounded border border-border text-sm hover:bg-secondary transition-colors">Cancel</button>
+          <button type="submit" className="flex-1 px-4 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity font-medium">Issue Loan</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function AcceptRequestModal({ request, onClose, onAccept }: {
+  request: BorrowRequest; onClose: () => void; onAccept: (id: string, pickupBy: string) => void;
+}) {
+  const defaultPickup = addDays(todayStr(), 3);
+  const [pickupBy, setPickupBy] = useState(defaultPickup);
+  return (
+    <Modal title="Accept Borrow Request" onClose={onClose}>
+      <div className="flex flex-col gap-5">
+        <div className="p-4 bg-secondary/60 rounded-lg">
+          <p className="text-sm font-medium text-foreground">{request.memberName}</p>
+          <p className="text-xs text-muted-foreground mt-1">is requesting to borrow</p>
+          <p className="text-base font-semibold text-foreground mt-1" style={{ fontFamily: "'Crimson Pro', serif" }}>{request.bookTitle}</p>
+        </div>
+        <Field label="Pickup Deadline">
+          <input className={inputCls} type="date" value={pickupBy} onChange={e => setPickupBy(e.target.value)} min={todayStr()} />
+          <p className="text-xs text-muted-foreground">Member must pick up the book by this date.</p>
+        </Field>
+        <div className="flex gap-3">
+          <button onClick={onClose} className="flex-1 px-4 py-2 rounded border border-border text-sm hover:bg-secondary transition-colors">Cancel</button>
+          <button onClick={() => { onAccept(request.id, pickupBy); onClose(); }}
+            className="flex-1 px-4 py-2 rounded bg-emerald-600 text-white text-sm hover:opacity-90 transition-opacity font-medium">
+            Accept & Notify
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function DeleteMemberModal({ member, onClose, onConfirm }: { member: Member; onClose: () => void; onConfirm: () => void }) {
+  return (
+    <Modal title="Delete Member" onClose={onClose}>
+      <div className="flex flex-col gap-5">
+        <div className="flex items-start gap-4 p-4 bg-destructive/8 border border-destructive/20 rounded-lg">
+          <div className="w-9 h-9 rounded-full bg-destructive/15 flex items-center justify-center shrink-0"><Trash2 size={16} className="text-destructive" /></div>
+          <div>
+            <p className="text-sm font-medium text-foreground">{member.name}</p>
+            <p className="text-xs text-muted-foreground font-mono mt-0.5">{member.id} · {member.email}</p>
+            <p className="text-xs text-muted-foreground mt-2">This will permanently remove the member and all records. This action cannot be undone.</p>
+          </div>
+        </div>
+        <div className="flex gap-3">
+          <button onClick={onClose} className="flex-1 px-4 py-2 rounded border border-border text-sm hover:bg-secondary transition-colors">Cancel</button>
+          <button onClick={onConfirm} className="flex-1 px-4 py-2 rounded bg-destructive text-destructive-foreground text-sm hover:opacity-90 transition-opacity font-medium">Delete Member</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function LogoutModal({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => void }) {
+  return (
+    <Modal title="Sign Out" onClose={onClose}>
+      <p className="text-sm text-muted-foreground mb-6">Are you sure you want to sign out of Athenaeum?</p>
+      <div className="flex gap-3">
+        <button onClick={onClose} className="flex-1 px-4 py-2 rounded border border-border text-sm hover:bg-secondary transition-colors">Cancel</button>
+        <button onClick={onConfirm} className="flex-1 px-4 py-2 rounded bg-destructive text-destructive-foreground text-sm hover:opacity-90 transition-opacity font-medium">Sign Out</button>
+      </div>
+    </Modal>
+  );
+}
+
+function MemberPanel({ member, loans, onClose, onSuspend, onDelete }: {
+  member: Member; loans: Loan[]; onClose: () => void; onSuspend: () => void; onDelete: () => void;
+}) {
+  const memberLoans = loans.filter(l => l.memberId === member.id);
+  const isSuspended = member.status === "suspended";
+  return (
+    <div className="fixed inset-0 z-40 flex items-stretch justify-end">
+      <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative w-full max-w-md bg-card border-l border-border flex flex-col shadow-2xl overflow-y-auto [&::-webkit-scrollbar]:hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-border shrink-0">
+          <p className="text-xs font-mono uppercase tracking-widest text-muted-foreground">Member Profile</p>
+          <button onClick={onClose} className="p-1.5 rounded hover:bg-secondary transition-colors text-muted-foreground"><X size={16} /></button>
+        </div>
+        <div className="px-6 py-6 border-b border-border">
+          <div className="flex items-start gap-4">
+            <div className={`w-14 h-14 rounded-full flex items-center justify-center text-lg font-semibold shrink-0 ${isSuspended ? "bg-amber-100 text-amber-700" : "bg-primary/10 text-primary"}`}>{initials(member.name)}</div>
+            <div className="flex-1 min-w-0">
+              <h2 className="text-xl font-semibold text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>{member.name}</h2>
+              <p className="text-xs font-mono text-muted-foreground mt-0.5">{member.id}</p>
+              <div className="mt-2"><StatusBadge status={member.status} /></div>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 mt-5">
+            <div className="flex items-center gap-3 text-sm"><Mail size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground">{member.email}</span></div>
+            {member.phone && <div className="flex items-center gap-3 text-sm"><Phone size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground font-mono">{member.phone}</span></div>}
+            <div className="flex items-center gap-3 text-sm"><Calendar size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground">Member since <span className="font-mono">{member.joined}</span></span></div>
+            <div className="flex items-center gap-3 text-sm"><BookCopy size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground">{member.loans} total loans · {member.active} currently active</span></div>
+          </div>
+        </div>
+        <div className="px-6 py-5 flex-1">
+          <p className="text-xs font-mono uppercase tracking-widest text-muted-foreground mb-4">Loan History</p>
+          {memberLoans.length === 0
+            ? <p className="text-sm text-muted-foreground">No loan records found.</p>
+            : <div className="flex flex-col gap-3">{memberLoans.map(loan => (
+              <div key={loan.id} className="flex items-start justify-between gap-3 p-3 rounded-lg bg-secondary/50 border border-border">
+                <div className="min-w-0"><p className="text-sm font-medium text-foreground truncate">{loan.book}</p><p className="text-xs font-mono text-muted-foreground mt-0.5">Due {loan.due}</p></div>
+                <StatusBadge status={loan.status} />
+              </div>
+            ))}</div>}
+        </div>
+        <div className="px-6 py-4 border-t border-border flex gap-3 shrink-0">
+          <button onClick={onSuspend} className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded border text-sm font-medium transition-colors ${isSuspended ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100"}`}>
+            {isSuspended ? <><ShieldCheck size={14} /> Reinstate</> : <><ShieldOff size={14} /> Suspend</>}
+          </button>
+          <button onClick={onDelete} className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded border border-destructive/30 bg-destructive/8 text-destructive text-sm font-medium hover:bg-destructive/15 transition-colors">
+            <Trash2 size={14} /> Delete
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MemberRowMenu({ member, onSuspend, onDelete, onView }: { member: Member; onSuspend: () => void; onDelete: () => void; onView: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useClickOutside(ref, () => setOpen(false));
+  const isSuspended = member.status === "suspended";
+  return (
+    <div className="relative" ref={ref}>
+      <button onClick={e => { e.stopPropagation(); setOpen(v => !v); }} className="p-1.5 rounded hover:bg-secondary transition-colors text-muted-foreground hover:text-foreground"><MoreHorizontal size={15} /></button>
+      {open && (
+        <div className="absolute right-0 top-full mt-1 w-44 bg-card border border-border rounded-lg shadow-xl py-1 z-50">
+          <button onClick={() => { setOpen(false); onView(); }} className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-foreground hover:bg-secondary transition-colors"><Users size={13} /> View Profile</button>
+          <button onClick={() => { setOpen(false); onSuspend(); }} className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm transition-colors ${isSuspended ? "text-emerald-700 hover:bg-emerald-50" : "text-amber-700 hover:bg-amber-50"}`}>
+            {isSuspended ? <><ShieldCheck size={13} /> Reinstate</> : <><ShieldOff size={13} /> Suspend</>}
+          </button>
+          <div className="border-t border-border my-1" />
+          <button onClick={() => { setOpen(false); onDelete(); }} className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-destructive hover:bg-destructive/10 transition-colors"><Trash2 size={13} /> Delete Member</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AdminCatalogView({ search, books, onAddBook }: { search: string; books: Book[]; onAddBook: () => void }) {
+  const [genreFilter, setGenreFilter] = useState("All");
+  const [showFilter, setShowFilter] = useState(false);
+  const filterRef = useRef<HTMLDivElement>(null);
+  useClickOutside(filterRef, () => setShowFilter(false));
+  const genres = ["All", ...Array.from(new Set(books.map(b => b.genre))).sort()];
+  const filtered = books.filter(b => {
+    const matchSearch = b.title.toLowerCase().includes(search.toLowerCase()) || b.author.toLowerCase().includes(search.toLowerCase()) || b.genre.toLowerCase().includes(search.toLowerCase());
+    return matchSearch && (genreFilter === "All" || b.genre === genreFilter);
+  });
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Book Catalog</h2>
+          <p className="text-sm text-muted-foreground mt-0.5">{books.length} titles · {books.reduce((a, b) => a + b.copies, 0)} total copies</p>
+        </div>
+        <div className="flex gap-2">
+          <div className="relative" ref={filterRef}>
+            <button onClick={() => setShowFilter(v => !v)} className={`flex items-center gap-2 px-3 py-2 rounded border border-border text-sm transition-colors ${showFilter || genreFilter !== "All" ? "bg-primary text-primary-foreground" : "bg-card hover:bg-secondary"}`}>
+              <Filter size={14} /> {genreFilter === "All" ? "Filter" : genreFilter}
+            </button>
+            {showFilter && (
+              <div className="absolute top-full right-0 mt-1 bg-card border border-border rounded-lg shadow-lg py-1 z-20 min-w-36">
+                {genres.map(g => <button key={g} onClick={() => { setGenreFilter(g); setShowFilter(false); }} className={`w-full text-left px-4 py-2 text-sm transition-colors ${genreFilter === g ? "text-primary font-medium" : "text-foreground hover:bg-secondary"}`}>{g}</button>)}
+              </div>
+            )}
+          </div>
+          <button onClick={onAddBook} className="flex items-center gap-2 px-3 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity"><Plus size={14} /> Add Book</button>
+        </div>
+      </div>
+      <div className="bg-card rounded-lg border border-border overflow-hidden">
+        <table className="w-full text-sm">
+          <thead><tr className="border-b border-border bg-secondary/50">
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">ID</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Title</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden md:table-cell">Author</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Genre</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Dewey</th>
+            <th className="text-center px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Avail.</th>
+            <th className="text-center px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Copies</th>
+          </tr></thead>
+          <tbody>
+            {filtered.map(book => (
+              <tr key={book.id} className="border-b border-border last:border-0 hover:bg-secondary/30 transition-colors">
+                <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground">{book.id}</td>
+                <td className="px-4 py-3.5 font-medium text-foreground">{book.title}</td>
+                <td className="px-4 py-3.5 text-muted-foreground hidden md:table-cell">{book.author}</td>
+                <td className="px-4 py-3.5 hidden lg:table-cell"><span className="px-2 py-0.5 rounded bg-secondary text-secondary-foreground text-xs">{book.genre}</span></td>
+                <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground hidden lg:table-cell">{book.dewey}</td>
+                <td className="px-4 py-3.5 text-center"><span className={`font-mono text-sm font-medium ${book.available === 0 ? "text-destructive" : "text-emerald-700"}`}>{book.available}</span></td>
+                <td className="px-4 py-3.5 text-center font-mono text-sm text-muted-foreground">{book.copies}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {filtered.length === 0 && <div className="px-4 py-12 text-center text-muted-foreground text-sm">No books match your search.</div>}
+      </div>
+    </div>
+  );
+}
+
+function AdminLoansView({ search, loans, books, reservations, onIssueLoan, onReturn }: {
+  search: string; loans: Loan[]; books: Book[]; reservations: Reservation[];
+  onIssueLoan: () => void; onReturn: (id: string) => void;
+}) {
+  const [filter, setFilter] = useState<"all" | "active" | "overdue" | "returned">("all");
+  const filtered = loans.filter(l => {
+    const matchSearch = l.member.toLowerCase().includes(search.toLowerCase()) || l.book.toLowerCase().includes(search.toLowerCase());
+    return matchSearch && (filter === "all" || l.status === filter);
+  });
+  const loanCounts = {
+    all: loans.length,
+    active: loans.filter(l => l.status === "active").length,
+    overdue: loans.filter(l => l.status === "overdue").length,
+    returned: loans.filter(l => l.status === "returned").length,
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Active Loans</h2>
+        </div>
+        <button onClick={onIssueLoan} className="flex items-center gap-2 px-3 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity"><Plus size={14} /> Issue Loan</button>
+      </div>
+      <div className="flex gap-2 flex-wrap">
+        {(["all", "active", "overdue", "returned"] as const).map(f => (
+          <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 rounded text-xs font-mono uppercase tracking-wide transition-colors ${filter === f ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:bg-secondary"}`}>{f} ({loanCounts[f]})</button>
+        ))}
+      </div>
+      <div className="bg-card rounded-lg border border-border overflow-hidden">
+        <table className="w-full text-sm">
+          <thead><tr className="border-b border-border bg-secondary/50">
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Loan ID</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Member</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden md:table-cell">Book</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Due</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Status</th>
+            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Queue</th>
+            <th className="px-4 py-3"></th>
+          </tr></thead>
+          <tbody>
+            {filtered.map(loan => {
+              const waiters = reservations.filter(r => r.bookId === loan.bookId && r.status === "waiting").length;
+              return (
+                <tr key={loan.id} className="border-b border-border last:border-0 hover:bg-secondary/30 transition-colors">
+                  <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground">{loan.id}</td>
+                  <td className="px-4 py-3.5"><div className="font-medium text-foreground">{loan.member}</div><div className="text-xs text-muted-foreground font-mono">{loan.memberId}</div></td>
+                  <td className="px-4 py-3.5 text-muted-foreground hidden md:table-cell">{loan.book}</td>
+                  <td className="px-4 py-3.5 font-mono text-xs text-foreground hidden lg:table-cell">{loan.due}</td>
+                  <td className="px-4 py-3.5"><StatusBadge status={loan.status} /></td>
+                  <td className="px-4 py-3.5 hidden lg:table-cell">
+                    {waiters > 0 && <span className="text-xs font-mono text-amber-700 bg-amber-100 px-2 py-0.5 rounded">{waiters} waiting</span>}
+                  </td>
+                  <td className="px-4 py-3.5">
+                    {loan.status !== "returned" && (
+                      <button onClick={() => onReturn(loan.id)} className="flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors font-medium">
+                        <RotateCcw size={12} /> Return
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {filtered.length === 0 && <div className="px-4 py-12 text-center text-muted-foreground text-sm">No loans found.</div>}
+      </div>
+    </div>
+  );
+}
+
+function AdminMembersView({ search, members, loans, onAddMember, onSuspend, onDelete }: {
+  search: string; members: Member[]; loans: Loan[];
+  onAddMember: () => void; onSuspend: (id: string) => void; onDelete: (member: Member) => void;
+}) {
+  const [statusFilter, setStatusFilter] = useState<"all" | MemberStatus>("all");
+  const [selectedMember, setSelectedMember] = useState<Member | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Member | null>(null);
+  const filtered = members.filter(m => {
+    const matchSearch = m.name.toLowerCase().includes(search.toLowerCase()) || m.email.toLowerCase().includes(search.toLowerCase());
+    return matchSearch && (statusFilter === "all" || m.status === statusFilter);
+  });
+  const counts = { all: members.length, active: members.filter(m => m.status === "active").length, overdue: members.filter(m => m.status === "overdue").length, suspended: members.filter(m => m.status === "suspended").length };
+  return (
+    <>
+      {selectedMember && <MemberPanel member={selectedMember} loans={loans} onClose={() => setSelectedMember(null)} onSuspend={() => { onSuspend(selectedMember.id); setSelectedMember(null); }} onDelete={() => { setConfirmDelete(selectedMember); setSelectedMember(null); }} />}
+      {confirmDelete && <DeleteMemberModal member={confirmDelete} onClose={() => setConfirmDelete(null)} onConfirm={() => { onDelete(confirmDelete); setConfirmDelete(null); }} />}
+      <div className="flex flex-col gap-6">
+        <div className="flex items-start justify-between flex-wrap gap-3">
+          <div><h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Members</h2></div>
+          <button onClick={onAddMember} className="flex items-center gap-2 px-3 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity"><Plus size={14} /> Add Member</button>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          {(["all", "active", "overdue", "suspended"] as const).map(key => (
+            <button key={key} onClick={() => setStatusFilter(key)} className={`px-3 py-1.5 rounded text-xs font-mono uppercase tracking-wide transition-colors ${statusFilter === key ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:bg-secondary"}`}>
+              {key} ({counts[key]})
+            </button>
+          ))}
+        </div>
+        <div className="bg-card rounded-lg border border-border overflow-visible">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b border-border bg-secondary/50">
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Member</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden md:table-cell">Email</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Phone</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Joined</th>
+              <th className="text-center px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Loans</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Status</th>
+              <th className="px-4 py-3 w-10"></th>
+            </tr></thead>
+            <tbody>
+              {filtered.map(member => (
+                <tr key={member.id} onClick={() => setSelectedMember(member)} className="border-b border-border last:border-0 hover:bg-secondary/30 transition-colors cursor-pointer group">
+                  <td className="px-4 py-3.5">
+                    <div className="flex items-center gap-3">
+                      <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold shrink-0 ${member.status === "suspended" ? "bg-amber-100 text-amber-700" : "bg-primary/10 text-primary"}`}>{initials(member.name)}</div>
+                      <div><p className="font-medium text-foreground group-hover:text-primary transition-colors">{member.name}</p><p className="text-xs font-mono text-muted-foreground">{member.id}</p></div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3.5 text-muted-foreground text-sm hidden md:table-cell">{member.email}</td>
+                  <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground hidden lg:table-cell">{member.phone ?? "—"}</td>
+                  <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground hidden lg:table-cell">{member.joined}</td>
+                  <td className="px-4 py-3.5 text-center font-mono text-sm text-foreground">{member.loans}</td>
+                  <td className="px-4 py-3.5"><StatusBadge status={member.status} /></td>
+                  <td className="px-4 py-3.5" onClick={e => e.stopPropagation()}><MemberRowMenu member={member} onView={() => setSelectedMember(member)} onSuspend={() => onSuspend(member.id)} onDelete={() => setConfirmDelete(member)} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {filtered.length === 0 && <div className="px-4 py-12 text-center text-muted-foreground text-sm">No members found.</div>}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function AdminRequestsView({ borrowRequests, reservations, loans, books, onAcceptRequest, onRejectRequest, onMarkClaimed, onCancelReservation, onConfirmBorrowed }: {
+  borrowRequests: BorrowRequest[];
+  reservations: Reservation[];
+  loans: Loan[];
+  books: Book[];
+  onAcceptRequest: (id: string, pickupBy: string) => void;
+  onRejectRequest: (id: string) => void;
+  onMarkClaimed: (id: string) => void;
+  onCancelReservation: (id: string) => void;
+  onConfirmBorrowed: (id: string) => void;
+}) {
+  const [acceptTarget, setAcceptTarget] = useState<BorrowRequest | null>(null);
+  const [reqTab, setReqTab] = useState<"requests" | "reservations">("requests");
+
+  const pendingRequests = borrowRequests.filter(r => r.status === "pending");
+  const allRequests = borrowRequests;
+  const activeReservations = reservations.filter(r => r.status === "waiting" || r.status === "ready");
+
+  const getBookById = (id: string) => books.find(b => b.id === id);
+  const getActiveLoanForBook = (bookId: string) => loans.find(l => l.bookId === bookId && (l.status === "active" || l.status === "overdue"));
+
+  const reservationsByBook: Record<string, Reservation[]> = {};
+  activeReservations.forEach(r => {
+    if (!reservationsByBook[r.bookId]) reservationsByBook[r.bookId] = [];
+    reservationsByBook[r.bookId].push(r);
+  });
+
+  return (
+    <>
+      {acceptTarget && <AcceptRequestModal request={acceptTarget} onClose={() => setAcceptTarget(null)} onAccept={onAcceptRequest} />}
+      <div className="flex flex-col gap-6">
+        <div>
+          <h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Requests & Reservations</h2>
+        </div>
+
+        <div className="flex gap-2 flex-wrap">
+          {([
+            { id: "requests" as const, label: "Borrow Requests", count: allRequests.length },
+            { id: "reservations" as const, label: "Reservations Queue", count: activeReservations.length },
+          ]).map(t => (
+            <button key={t.id} onClick={() => setReqTab(t.id)} className={`px-3 py-1.5 rounded text-xs font-mono uppercase tracking-wide transition-colors ${reqTab === t.id ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:bg-secondary"}`}>
+              {t.label} ({t.count})
+            </button>
+          ))}
+        </div>
+
+        {reqTab === "requests" && (
+          <div className="flex flex-col gap-4">
+            {allRequests.length === 0 && <div className="py-16 text-center text-muted-foreground text-sm">No borrow requests.</div>}
+            {allRequests.map(req => {
+              const book = getBookById(req.bookId);
+              return (
+                <div key={req.id} className={`bg-card border rounded-xl p-5 ${req.status === "pending" ? "border-blue-200 bg-blue-50/30" : "border-border"}`}>
+                  <div className="flex items-start gap-4">
+                    <div className="w-12 h-16 rounded-lg overflow-hidden bg-secondary shrink-0">
+                      {book?.cover && <img src={book.cover} alt={req.bookTitle} className="w-full h-full object-cover" />}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>{req.bookTitle}</p>
+                          <p className="text-sm text-muted-foreground mt-0.5">{req.memberName} <span className="font-mono text-xs">({req.memberId})</span></p>
+                          <p className="text-xs text-muted-foreground font-mono mt-1">Requested {req.requestedAt}</p>
+                          {req.pickupBy && <p className="text-xs text-emerald-700 font-mono mt-0.5">Pickup by {req.pickupBy}</p>}
+                        </div>
+                        <StatusBadge status={req.status} />
+                      </div>
+                      {req.status === "pending" && (
+                        <div className="flex gap-2 mt-4">
+                          <button onClick={() => setAcceptTarget(req)}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded bg-emerald-600 text-white text-xs font-medium hover:opacity-90 transition-opacity">
+                            <Check size={12} /> Accept & Set Pickup Date
+                          </button>
+                          <button onClick={() => onRejectRequest(req.id)}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded border border-destructive/30 text-destructive text-xs font-medium hover:bg-destructive/10 transition-colors">
+                            <X size={12} /> Reject
+                          </button>
+                        </div>
+                      )}
+                      {req.status === "accepted" && (
+                        <div className="flex gap-2 mt-4">
+                          <button onClick={() => onConfirmBorrowed(req.id)}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition-opacity">
+                            <BookMarked size={12} /> Confirm Borrowed
+                          </button>
+                          <button onClick={() => onRejectRequest(req.id)}
+                            className="flex items-center gap-1.5 px-4 py-2 rounded border border-destructive/30 text-destructive text-xs font-medium hover:bg-destructive/10 transition-colors">
+                            <X size={12} /> Cancel (No-Show)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {reqTab === "reservations" && (
+          <div className="flex flex-col gap-6">
+            {Object.keys(reservationsByBook).length === 0 && <div className="py-16 text-center text-muted-foreground text-sm">No active reservations.</div>}
+            {Object.entries(reservationsByBook).map(([bookId, queue]) => {
+              const book = getBookById(bookId);
+              const activeLoan = getActiveLoanForBook(bookId);
+              const dueIn = activeLoan ? daysUntil(activeLoan.due) : null;
+              const isOverdue = activeLoan?.status === "overdue";
+              const sortedQueue = queue.slice().sort((a, b) => a.queuePosition - b.queuePosition);
+              return (
+                <div key={bookId} className="bg-card border border-border rounded-xl overflow-hidden">
+                  <div className="flex items-center gap-4 px-5 py-4 border-b border-border bg-secondary/30">
+                    <div className="w-10 h-14 rounded overflow-hidden bg-secondary shrink-0">
+                      {book?.cover && <img src={book.cover} alt={book.title} className="w-full h-full object-cover" />}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-semibold text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>{book?.title}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">{book?.author}</p>
+                      {activeLoan && (
+                        <p className={`text-xs font-mono mt-1 ${isOverdue ? "text-destructive" : "text-muted-foreground"}`}>
+                          Currently borrowed by {activeLoan.member} · {isOverdue ? `${Math.abs(dueIn ?? 0)}d overdue` : `due in ${dueIn}d (${activeLoan.due})`}
+                        </p>
+                      )}
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-xs font-mono text-muted-foreground">{sortedQueue.length} in queue</p>
+                      {activeLoan && !isOverdue && dueIn !== null && (
+                        <p className="text-xs text-emerald-700 font-mono mt-0.5">Avail. ~{addDays(activeLoan.due, 0)}</p>
+                      )}
+                    </div>
+                  </div>
+                  {isOverdue && (
+                    <div className="px-5 py-3 bg-red-50 border-b border-red-100 flex items-center gap-2">
+                      <AlertCircle size={13} className="text-red-500 shrink-0" />
+                      <p className="text-xs text-red-700">Book is overdue. Reservers have been informed to be patient. They will be notified as soon as it becomes available.</p>
+                    </div>
+                  )}
+                  <div className="divide-y divide-border">
+                    {sortedQueue.map(res => (
+                      <div key={res.id} className="flex items-center gap-4 px-5 py-3.5">
+                        <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${res.queuePosition === 1 ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"}`}>
+                          {res.queuePosition}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium text-foreground">{res.memberName}</p>
+                          <p className="text-xs text-muted-foreground font-mono mt-0.5">Reserved {res.reservedAt}</p>
+                          {res.status === "ready" && res.claimBy && (
+                            <p className="text-xs text-emerald-700 font-mono mt-0.5">Must claim by {res.claimBy}</p>
+                          )}
+                        </div>
+                        <StatusBadge status={res.status} />
+                        <div className="flex gap-2 shrink-0">
+                          {res.status === "ready" && (
+                            <button onClick={() => onMarkClaimed(res.id)}
+                              className="flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-100 text-emerald-700 text-xs font-medium hover:bg-emerald-200 transition-colors">
+                              <Package size={11} /> Mark Claimed
+                            </button>
+                          )}
+                          <button onClick={() => onCancelReservation(res.id)}
+                            className="p-1.5 rounded hover:bg-secondary transition-colors text-muted-foreground hover:text-foreground">
+                            <X size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function AdminReportsView({ loans }: { loans: Loan[] }) {
+  const exportCSV = () => {
+    const headers = ["Loan ID", "Member", "Member ID", "Book", "Issued", "Due", "Status"];
+    const rows = loans.map(l => [l.id, l.member, l.memberId, l.book, l.issued, l.due, l.status]);
+    const csv = [headers, ...rows].map(r => r.map(c => `"${c}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = "loans_report.csv"; a.click(); URL.revokeObjectURL(url);
+  };
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div><h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Reports</h2><p className="text-sm text-muted-foreground mt-0.5">January – June 2026</p></div>
+        <button onClick={exportCSV} className="flex items-center gap-2 px-3 py-2 rounded border border-border bg-card text-sm hover:bg-secondary transition-colors"><Download size={14} /> Export CSV</button>
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-card border border-border rounded-lg p-5">
+          <p className="text-sm font-medium mb-1">Loans by Month</p>
+          <p className="text-xs text-muted-foreground mb-5">Issued vs. returned</p>
+          <ResponsiveContainer width="100%" height={200}>
+            <BarChart data={loansByMonth} barGap={4}>
+              <XAxis dataKey="month" tick={{ fontSize: 11, fontFamily: "DM Mono", fill: "#6B5F52" }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fontFamily: "DM Mono", fill: "#6B5F52" }} axisLine={false} tickLine={false} />
+              <Tooltip contentStyle={{ background: "#FDFAF5", border: "1px solid rgba(30,20,10,0.12)", borderRadius: 6, fontFamily: "DM Mono", fontSize: 12 }} cursor={{ fill: "rgba(30,64,53,0.05)" }} />
+              <Bar key="bar-issued" dataKey="issued" fill="#1E4035" radius={[3, 3, 0, 0]} name="Issued" />
+              <Bar key="bar-returned" dataKey="returned" fill="#5A8A72" radius={[3, 3, 0, 0]} name="Returned" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+        <div className="bg-card border border-border rounded-lg p-5">
+          <p className="text-sm font-medium mb-1">Loans by Genre</p>
+          <p className="text-xs text-muted-foreground mb-5">Total checkouts year-to-date</p>
+          <div className="flex flex-col gap-3">
+            {genreData.map(d => { const pct = (d.count / genreData[0].count) * 100; return (
+              <div key={d.genre} className="flex items-center gap-3">
+                <span className="text-xs font-mono text-muted-foreground w-20 shrink-0">{d.genre}</span>
+                <div className="flex-1 bg-secondary rounded-full h-2"><div className="h-2 rounded-full bg-primary" style={{ width: `${pct}%` }} /></div>
+                <span className="text-xs font-mono text-foreground w-8 text-right">{d.count}</span>
+              </div>
+            ); })}
+          </div>
+        </div>
+        <div className="bg-card border border-border rounded-lg p-5 lg:col-span-2">
+          <p className="text-sm font-medium mb-1">Loan Trend</p>
+          <p className="text-xs text-muted-foreground mb-5">Issued loans per month</p>
+          <ResponsiveContainer width="100%" height={160}>
+            <LineChart data={loansByMonth}>
+              <XAxis dataKey="month" tick={{ fontSize: 11, fontFamily: "DM Mono", fill: "#6B5F52" }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fontFamily: "DM Mono", fill: "#6B5F52" }} axisLine={false} tickLine={false} />
+              <Tooltip contentStyle={{ background: "#FDFAF5", border: "1px solid rgba(30,20,10,0.12)", borderRadius: 6, fontFamily: "DM Mono", fontSize: 12 }} />
+              <Line key="line-issued" type="monotone" dataKey="issued" stroke="#B5621E" strokeWidth={2} dot={{ fill: "#B5621E", r: 3 }} name="Issued" />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const adminNavItems = [
+  { id: "catalog" as View, icon: BookOpen, label: "Catalog" },
+  { id: "loans" as View, icon: BookMarked, label: "Loans" },
+  { id: "members" as View, icon: Users, label: "Members" },
+  { id: "requests" as View, icon: Send, label: "Requests" },
+  { id: "reports" as View, icon: BarChart2, label: "Reports" },
+];
+
+function AdminDashboard({ onLogout, books, loans, members, borrowRequests, reservations, notifications, setBooks, setLoans, setMembers, setBorrowRequests, setReservations, setNotifications, darkMode, setDarkMode, adminName, setAdminName }: {
+  onLogout: () => void;
+  books: Book[]; loans: Loan[]; members: Member[];
+  borrowRequests: BorrowRequest[]; reservations: Reservation[]; notifications: AppNotification[];
+  setBooks: React.Dispatch<React.SetStateAction<Book[]>>;
+  setLoans: React.Dispatch<React.SetStateAction<Loan[]>>;
+  setMembers: React.Dispatch<React.SetStateAction<Member[]>>;
+  setBorrowRequests: React.Dispatch<React.SetStateAction<BorrowRequest[]>>;
+  setReservations: React.Dispatch<React.SetStateAction<Reservation[]>>;
+  setNotifications: React.Dispatch<React.SetStateAction<AppNotification[]>>;
+  darkMode: boolean;
+  setDarkMode: (v: boolean) => void;
+  adminName: string;
+  setAdminName: (v: string) => void;
+}) {
+  const [view, setView] = useState<View>("catalog");
+  const [search, setSearch] = useState("");
+  const [modal, setModal] = useState<"addBook" | "addMember" | "issueLoan" | "logout" | "settings" | null>(null);
+  const closeModal = () => setModal(null);
+  const [seenRequestCount, setSeenRequestCount] = useState(0);
+
+  const handleAddBook = (b: Book) => setBooks(prev => [...prev, b]);
+  const handleAddMember = (m: Member) => setMembers(prev => [...prev, m]);
+  const handleIssueLoan = (l: Loan) => {
+    setLoans(prev => [...prev, l]);
+    setBooks(prev => prev.map(b => b.id === l.bookId ? { ...b, available: Math.max(0, b.available - 1) } : b));
+  };
+
+  const handleReturn = (id: string) => {
+    const loan = loans.find(l => l.id === id);
+    if (!loan) return;
+    const returnDate = todayStr();
+    const dueDate = loan.due;
+    setLoans(prev => prev.map(l => l.id === id ? { ...l, status: "returned" } : l));
+    setBooks(prev => prev.map(b => b.id === loan.bookId ? { ...b, available: b.available + 1 } : b));
+    const waitingForBook = reservations.filter(r => r.bookId === loan.bookId && r.status === "waiting").sort((a, b) => a.queuePosition - b.queuePosition);
+    if (waitingForBook.length === 0) return;
+    const first = waitingForBook[0];
+    const claimEnd = addDays(returnDate > dueDate ? returnDate : dueDate, 2);
+    setReservations(prev => prev.map(r => {
+      if (r.id === first.id) return { ...r, status: "ready" as ReservationStatus, claimBy: claimEnd, notifiedAt: returnDate };
+      if (r.bookId === loan.bookId && r.status === "waiting" && r.id !== first.id) return { ...r, queuePosition: r.queuePosition - 1 };
+      return r;
+    }));
+    const earlyMsg = returnDate < dueDate ? " The book was returned early — you have extra time to collect." : "";
+    setNotifications(prev => [...prev, {
+      id: nid(), to: first.memberId, type: "book_available",
+      message: `"${loan.book}" is now available for you to collect. Please pick it up by ${claimEnd}.${earlyMsg}`,
+      createdAt: returnDate, read: false, relatedBookId: loan.bookId, relatedReservationId: first.id,
+    }]);
+    if (waitingForBook.length > 1) {
+      waitingForBook.slice(1).forEach(r => {
+        setNotifications(prev => [...prev, {
+          id: nid(), to: r.memberId, type: "queue_update",
+          message: `Your queue position for "${loan.book}" has moved up to #${r.queuePosition - 1}.`,
+          createdAt: returnDate, read: false, relatedBookId: loan.bookId, relatedReservationId: r.id,
+        }]);
+      });
+    }
+  };
+
+  const handleAcceptRequest = (id: string, pickupBy: string) => {
+    const req = borrowRequests.find(r => r.id === id);
+    if (!req) return;
+    setBorrowRequests(prev => prev.map(r => r.id === id ? { ...r, status: "accepted", pickupBy } : r));
+    setNotifications(prev => {
+      const updated = prev.map(n => n.to === "librarian" && n.relatedRequestId === id ? { ...n, read: true } : n);
+      return [...updated, {
+        id: nid(), to: req.memberId, type: "request_accepted",
+        message: `Your request to borrow "${req.bookTitle}" has been approved! Please collect it by ${pickupBy}.`,
+        createdAt: todayStr(), read: false, relatedBookId: req.bookId, relatedRequestId: id,
+      }];
+    });
+  };
+
+  const handleRejectRequest = (id: string) => {
+    const req = borrowRequests.find(r => r.id === id);
+    if (!req) return;
+    setBorrowRequests(prev => prev.map(r => r.id === id ? { ...r, status: "rejected" } : r));
+    setNotifications(prev => [...prev, {
+      id: nid(), to: req.memberId, type: "request_rejected",
+      message: `Your request to borrow "${req.bookTitle}" was not approved at this time. Please visit the library or contact us for more information.`,
+      createdAt: todayStr(), read: false, relatedBookId: req.bookId, relatedRequestId: id,
+    }]);
+  };
+
+  const handleConfirmBorrowed = (id: string) => {
+    const req = borrowRequests.find(r => r.id === id);
+    if (!req) return;
+    setBorrowRequests(prev => prev.map(r => r.id === id ? { ...r, status: "fulfilled" } : r));
+    const newLoan: Loan = {
+      id: `LN-${3100 + Math.floor(Math.random() * 100)}`,
+      member: req.memberName, memberId: req.memberId,
+      book: req.bookTitle, bookId: req.bookId,
+      issued: todayStr(), due: addDays(todayStr(), 14), status: "active",
+    };
+    setLoans(prev => [...prev, newLoan]);
+    setBooks(prev => prev.map(b => b.id === req.bookId ? { ...b, available: Math.max(0, b.available - 1) } : b));
+    setNotifications(prev => [...prev, {
+      id: nid(), to: req.memberId, type: "loan_confirmed",
+      message: `Your loan for "${req.bookTitle}" has been confirmed. Please return it by ${newLoan.due}.`,
+      createdAt: todayStr(), read: false, relatedBookId: req.bookId, relatedRequestId: id,
+    }]);
+  };
+
+  const handleMarkClaimed = (id: string) => {
+    const res = reservations.find(r => r.id === id);
+    if (!res) return;
+    setReservations(prev => prev.map(r => r.id === id ? { ...r, status: "claimed" } : r));
+    setBooks(prev => prev.map(b => b.id === res.bookId ? { ...b, available: Math.max(0, b.available - 1) } : b));
+    const newLoan: Loan = {
+      id: `LN-${3000 + Math.floor(Math.random() * 100)}`,
+      member: res.memberName, memberId: res.memberId,
+      book: res.bookTitle, bookId: res.bookId,
+      issued: todayStr(), due: addDays(todayStr(), 14), status: "active",
+    };
+    setLoans(prev => [...prev, newLoan]);
+  };
+
+  const handleCancelReservation = (id: string) => {
+    const res = reservations.find(r => r.id === id);
+    if (!res) return;
+    setReservations(prev => prev.map(r => {
+      if (r.id === id) return { ...r, status: "cancelled" };
+      if (r.bookId === res.bookId && r.status === "waiting" && r.queuePosition > res.queuePosition)
+        return { ...r, queuePosition: r.queuePosition - 1 };
+      return r;
+    }));
+  };
+
+  const handleSuspend = (id: string) => setMembers(prev => prev.map(m => m.id === id ? { ...m, status: m.status === "suspended" ? "active" : "suspended" } : m));
+  const handleDeleteMember = (member: Member) => setMembers(prev => prev.filter(m => m.id !== member.id));
+  const handleMarkAllRead = () => setNotifications(prev => prev.map(n => n.to === "librarian" ? { ...n, read: true } : n));
+
+  const totalBooks = books.reduce((a, b) => a + b.copies, 0);
+  const available = books.reduce((a, b) => a + b.available, 0);
+  const overdueCount = loans.filter(l => l.status === "overdue").length;
+  const pendingRequests = borrowRequests.filter(r => r.status === "pending").length;
+
+  // Show stat cards only on catalog
+  const showStatCards = view === "catalog";
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-background" style={{ fontFamily: "'Nunito', sans-serif" }}>
+      {modal === "addBook" && <AddBookModal onClose={closeModal} onAdd={handleAddBook} bookCount={books.length} />}
+      {modal === "addMember" && <AddMemberModal onClose={closeModal} onAdd={handleAddMember} />}
+      {modal === "issueLoan" && <IssueLoanModal books={books} members={members} onClose={closeModal} onAdd={handleIssueLoan} />}
+      {modal === "logout" && <LogoutModal onClose={closeModal} onConfirm={() => { onLogout(); closeModal(); }} />}
+      {modal === "settings" && <SettingsModal onClose={closeModal} darkMode={darkMode} setDarkMode={setDarkMode} currentName={adminName} onSaveName={setAdminName} />}
+
+      <aside className="w-60 shrink-0 flex flex-col bg-sidebar text-sidebar-foreground border-r border-sidebar-border">
+        <div className="px-6 py-6 border-b border-sidebar-border">
+          <div className="flex items-center gap-2.5 mb-0.5"><BookOpen size={20} className="text-sidebar-foreground/70" /><span className="font-semibold text-sidebar-foreground text-base">Athenaeum</span></div>
+          <p className="text-xs text-sidebar-foreground/40 font-mono mt-1">Admin Console</p>
+        </div>
+        <nav className="flex-1 px-3 py-4 flex flex-col gap-1">
+          {adminNavItems.map(item => {
+            const active = view === item.id;
+            const showRequestsBadge = item.id === "requests" && pendingRequests > seenRequestCount;
+            const showBadge = showRequestsBadge;
+            return (
+              <button key={item.id} onClick={() => {
+                setView(item.id); setSearch("");
+                if (item.id === "requests") setSeenRequestCount(pendingRequests);
+              }} className={`flex items-center gap-3 px-3 py-2.5 rounded text-sm transition-colors w-full text-left ${active ? "bg-sidebar-accent text-sidebar-foreground font-medium" : "text-sidebar-foreground/60 hover:text-sidebar-foreground hover:bg-sidebar-accent/50"}`}>
+                <item.icon size={16} />{item.label}
+                {showBadge && <span className="ml-auto bg-destructive text-destructive-foreground text-xs rounded-full w-4 h-4 flex items-center justify-center font-bold">!</span>}
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        <header className="relative z-10 flex items-center gap-4 px-6 py-3 border-b border-border bg-card/60 backdrop-blur shrink-0">
+          <div className="flex-1 flex items-center gap-2 bg-secondary rounded px-3 py-2 max-w-md">
+            <Search size={14} className="text-muted-foreground shrink-0" />
+            <input type="text" placeholder={`Search ${view}…`} value={search} onChange={e => setSearch(e.target.value)} className="bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none w-full" />
+          </div>
+          <div className="ml-auto">
+            <UserMenu onLogout={() => setModal("logout")} onOpenSettings={() => setModal("settings")} notifications={notifications} onMarkAllRead={handleMarkAllRead} adminName={adminName} />
+          </div>
+        </header>
+
+        {showStatCards && (
+          <div className="px-6 py-4 grid grid-cols-2 lg:grid-cols-4 gap-4 shrink-0 border-b border-border bg-background">
+            <StatCard label="Total Volumes" value={totalBooks} sub={`${books.length} unique titles`} icon={BookOpen} accent />
+            <StatCard label="Available Now" value={available} sub={`${Math.round((available / totalBooks) * 100)}% in stock`} icon={CheckCircle2} />
+            <StatCard label="Active Loans" value={loans.filter(l => l.status === "active").length} sub="this month" icon={ClipboardList} />
+            <StatCard label="Overdue" value={overdueCount} sub="items past due date" icon={AlertCircle} />
+          </div>
+        )}
+
+        <main className="flex-1 overflow-y-auto px-6 py-6 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+          {view === "catalog" && <AdminCatalogView search={search} books={books} onAddBook={() => setModal("addBook")} />}
+          {view === "loans" && <AdminLoansView search={search} loans={loans} books={books} reservations={reservations} onIssueLoan={() => setModal("issueLoan")} onReturn={handleReturn} />}
+          {view === "members" && <AdminMembersView search={search} members={members} loans={loans} onAddMember={() => setModal("addMember")} onSuspend={handleSuspend} onDelete={handleDeleteMember} />}
+          {view === "requests" && <AdminRequestsView borrowRequests={borrowRequests} reservations={reservations} loans={loans} books={books} onAcceptRequest={handleAcceptRequest} onRejectRequest={handleRejectRequest} onMarkClaimed={handleMarkClaimed} onCancelReservation={handleCancelReservation} onConfirmBorrowed={handleConfirmBorrowed} />}
+          {view === "reports" && <AdminReportsView loans={loans} />}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════
+// MEMBER DASHBOARD
+// ══════════════════════════════════════════════════════════════
+
+function MemberNotifBell({ notifications, memberId, onMarkAllRead }: {
+  notifications: AppNotification[]; memberId: string; onMarkAllRead?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useClickOutside(ref, () => setOpen(false));
+  const myNotifs = notifications.filter(n => n.to === memberId);
+  const unread = myNotifs.filter(n => !n.read).length;
+
+  const handleOpen = () => {
+    setOpen(v => !v);
+    if (!open && unread > 0 && onMarkAllRead) onMarkAllRead();
+  };
+
+  return (
+    <div className="relative" ref={ref}>
+      <button onClick={handleOpen} className="relative p-2 rounded hover:bg-secondary transition-colors">
+        <Bell size={16} className="text-muted-foreground" />
+        {unread > 0 && <span className="absolute top-1 right-1 w-4 h-4 bg-destructive text-destructive-foreground text-xs rounded-full flex items-center justify-center font-bold">!</span>}
+      </button>
+      {open && (
+        <div className="absolute right-0 top-full mt-2 w-80 bg-card border border-border rounded-xl shadow-xl z-50 overflow-hidden">
+          <div className="px-4 py-3 border-b border-border">
+            <p className="text-sm font-medium text-foreground">Notifications</p>
+          </div>
+          <div className="max-h-72 overflow-y-auto [&::-webkit-scrollbar]:hidden">
+            {myNotifs.length === 0
+              ? <p className="text-sm text-muted-foreground px-4 py-6 text-center">No notifications.</p>
+              : myNotifs.slice().reverse().map(n => (
+                <div key={n.id} className={`px-4 py-3 border-b border-border last:border-0 ${!n.read ? "bg-primary/5" : ""}`}>
+                  <p className="text-xs text-foreground leading-relaxed">{n.message}</p>
+                  <p className="text-xs text-muted-foreground font-mono mt-1">{n.createdAt}</p>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MemberUserMenu({ member, onLogout, onOpenSettings, notifications, onMarkAllRead }: {
+  member: Member; onLogout: () => void; onOpenSettings: () => void;
+  notifications: AppNotification[]; onMarkAllRead: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useClickOutside(ref, () => setOpen(false));
+  const nameInitials = initials(member.name).toUpperCase();
+
+  return (
+    <div className="flex items-center gap-2">
+      <MemberNotifBell notifications={notifications} memberId={member.id} onMarkAllRead={onMarkAllRead} />
+      <div className="w-px h-6 bg-border" />
+      <div className="relative" ref={ref}>
+        <button onClick={() => setOpen(v => !v)} className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg hover:bg-secondary transition-colors">
+          <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-xs font-semibold text-primary-foreground">{nameInitials}</div>
+          <div className="text-left hidden sm:block">
+            <p className="text-xs font-medium text-foreground leading-none">{member.name}</p>
+            <p className="text-xs text-muted-foreground font-mono mt-0.5">{member.id}</p>
+          </div>
+          <ChevronDown size={13} className={`text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
+        </button>
+        {open && (
+          <div className="absolute right-0 top-full mt-2 w-56 bg-card border border-border rounded-xl shadow-xl py-1.5 z-50">
+            <div className="px-4 py-3 border-b border-border mb-1">
+              <p className="text-sm font-medium text-foreground">{member.name}</p>
+              <p className="text-xs text-primary mt-0.5">Member</p>
+            </div>
+            <button onClick={() => { setOpen(false); onOpenSettings(); }} className="w-full flex items-center gap-3 px-4 py-2 text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors">
+              <Settings size={14} />
+              <span className="text-sm">Settings</span>
+            </button>
+            <div className="border-t border-border mt-1 pt-1">
+              <button onClick={() => { setOpen(false); onLogout(); }} className="w-full flex items-center gap-3 px-4 py-2 text-destructive hover:bg-destructive/10 transition-colors">
+                <LogOut size={14} />
+                <span className="text-sm">Sign Out</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MemberDashboard({ member, loans, books, borrowRequests, reservations, notifications, onLogout, onRequestBorrow, onReserve, onCancelRequest, onCancelReservation, darkMode, setDarkMode, onUpdateName, onMarkNotifRead }: {
+  member: Member; loans: Loan[]; books: Book[];
+  borrowRequests: BorrowRequest[]; reservations: Reservation[]; notifications: AppNotification[];
+  onLogout: () => void;
+  onRequestBorrow: (memberId: string, memberName: string, bookId: string) => void;
+  onReserve: (memberId: string, memberName: string, bookId: string) => void;
+  onCancelRequest: (reqId: string) => void;
+  onCancelReservation: (resId: string) => void;
+  darkMode: boolean;
+  setDarkMode: (v: boolean) => void;
+  onUpdateName: (name: string) => void;
+  onMarkNotifRead: () => void;
+}) {
+  const [view, setMemberView] = useState<MemberView>("home");
+  const [search, setSearch] = useState("");
+  const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [seenMyBooksCount, setSeenMyBooksCount] = useState(0);
+
+  const myLoans = loans.filter(l => l.memberId === member.id);
+  const myActive = myLoans.filter(l => l.status === "active");
+  const myOverdue = myLoans.filter(l => l.status === "overdue");
+  const myHistory = myLoans.filter(l => l.status === "returned");
+  const myRequests = borrowRequests.filter(r => r.memberId === member.id);
+  const myReservations = reservations.filter(r => r.memberId === member.id);
+  const myNotifications = notifications.filter(n => n.to === member.id);
+  const pendingUpdates = myRequests.filter(r => r.status === "accepted" || r.status === "rejected").length + myReservations.filter(r => r.status === "ready").length;
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const handleRequestBorrow = (bookId: string) => {
+    onRequestBorrow(member.id, member.name, bookId);
+    const book = books.find(b => b.id === bookId);
+    showToast(`Borrow request sent for "${book?.title}". Awaiting librarian approval.`);
+  };
+
+  const handleReserve = (bookId: string) => {
+    onReserve(member.id, member.name, bookId);
+    const book = books.find(b => b.id === bookId);
+    const queueLen = reservations.filter(r => r.bookId === bookId && (r.status === "waiting" || r.status === "ready")).length;
+    showToast(`You are #${queueLen + 1} in queue for "${book?.title}". You'll be notified when it's available.`);
+  };
+
+  const memberNavItems = [
+    { id: "home" as MemberView, icon: BookOpen, label: "Home" },
+    { id: "mybooks" as MemberView, icon: BookMarked, label: "My Books" },
+    { id: "history" as MemberView, icon: History, label: "History" },
+    { id: "browse" as MemberView, icon: Search, label: "Browse" },
+  ];
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-background" style={{ fontFamily: "'Nunito', sans-serif" }}>
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-primary text-primary-foreground text-sm px-5 py-3 rounded-full shadow-lg font-medium max-w-sm text-center">
+          {toast}
+        </div>
+      )}
+
+      {selectedBook && (
+        <BookDetailModal
+          book={selectedBook}
+          memberId={member.id}
+          memberName={member.name}
+          borrowRequests={myRequests}
+          reservations={myReservations}
+          onClose={() => setSelectedBook(null)}
+          onRequestBorrow={handleRequestBorrow}
+          onReserve={handleReserve}
+          onCancelRequest={onCancelRequest}
+          onCancelReservation={onCancelReservation}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          onClose={() => setShowSettings(false)}
+          darkMode={darkMode}
+          setDarkMode={setDarkMode}
+          currentName={member.name}
+          onSaveName={onUpdateName}
+        />
+      )}
+
+      {/* Sidebar */}
+      <aside className="w-60 shrink-0 flex flex-col bg-sidebar text-sidebar-foreground border-r border-sidebar-border">
+        <div className="px-6 py-6 border-b border-sidebar-border">
+          <div className="flex items-center gap-2.5 mb-0.5">
+            <BookOpen size={20} className="text-sidebar-foreground/70" />
+            <span className="font-semibold text-sidebar-foreground text-base">Athenaeum</span>
+          </div>
+          <p className="text-xs text-sidebar-foreground/40 font-mono mt-1">Member Portal</p>
+        </div>
+
+
+        <nav className="flex-1 px-3 py-4 flex flex-col gap-1">
+          {memberNavItems.map(item => {
+            const active = view === item.id;
+            const totalMyBooks = myOverdue.length + pendingUpdates;
+            const badge = item.id === "mybooks" && totalMyBooks > seenMyBooksCount;
+            return (
+              <button key={item.id} onClick={() => {
+                setMemberView(item.id);
+                setSearch("");
+                if (item.id === "mybooks") setSeenMyBooksCount(totalMyBooks);
+              }}
+                className={`flex items-center gap-3 px-3 py-2.5 rounded text-sm transition-colors w-full text-left ${active ? "bg-sidebar-accent text-sidebar-foreground font-medium" : "text-sidebar-foreground/60 hover:text-sidebar-foreground hover:bg-sidebar-accent/50"}`}>
+                <item.icon size={16} />{item.label}
+                {badge && <span className="ml-auto bg-destructive text-destructive-foreground text-xs rounded-full w-4 h-4 flex items-center justify-center font-bold">!</span>}
+              </button>
+            );
+          })}
+        </nav>
+
+      </aside>
+
+      {/* Main content area */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        <header className="relative z-10 flex items-center gap-4 px-6 py-3 border-b border-border bg-card/60 backdrop-blur shrink-0">
+          {view === "browse" ? (
+            <div className="flex-1 flex items-center gap-2 bg-secondary rounded px-3 py-2 max-w-md">
+              <Search size={14} className="text-muted-foreground shrink-0" />
+              <input type="text" placeholder="Search books…" value={search} onChange={e => setSearch(e.target.value)} className="bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none w-full" />
+              {search && <button onClick={() => setSearch("")}><X size={13} className="text-muted-foreground" /></button>}
+            </div>
+          ) : (
+            <div className="flex-1" />
+          )}
+          <div className="ml-auto">
+            <MemberUserMenu
+              member={member}
+              onLogout={onLogout}
+              onOpenSettings={() => setShowSettings(true)}
+              notifications={notifications}
+              onMarkAllRead={onMarkNotifRead}
+            />
+          </div>
+        </header>
+
+        <main className="flex-1 overflow-y-auto px-6 py-6 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+          {view === "home" && <MemberHome member={member} myActive={myActive} myOverdue={myOverdue} myHistory={myHistory} books={books} myNotifications={myNotifications} myReservations={myReservations} onNavigate={setMemberView} onSelectBook={setSelectedBook} />}
+          {view === "mybooks" && <MemberMyBooks myActive={myActive} myOverdue={myOverdue} books={books} myRequests={myRequests} myReservations={myReservations} onSelectBook={setSelectedBook} onCancelRequest={onCancelRequest} onCancelReservation={onCancelReservation} />}
+          {view === "history" && <MemberHistory myHistory={myHistory} books={books} />}
+          {view === "browse" && <MemberBrowse books={books} search={search} setSearch={setSearch} onSelectBook={setSelectedBook} myRequests={myRequests} myReservations={myReservations} />}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function MemberHome({ member, myActive, myOverdue, myHistory, books, myNotifications, myReservations, onNavigate, onSelectBook }: {
+  member: Member; myActive: Loan[]; myOverdue: Loan[]; myHistory: Loan[]; books: Book[];
+  myNotifications: AppNotification[]; myReservations: Reservation[];
+  onNavigate: (v: MemberView) => void; onSelectBook: (b: Book) => void;
+}) {
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const firstName = member.name.split(" ")[0];
+  const hasOverdue = myOverdue.length > 0;
+  const readyReservations = myReservations.filter(r => r.status === "ready");
+  const featuredBooks = books.filter(b => b.available > 0).slice(0, 4);
+  const unreadNotifs = myNotifications.filter(n => !n.read);
+
+  return (
+    <div className="flex flex-col gap-8">
+      <div className="flex items-end justify-between">
+        <div>
+          <h1 className="text-4xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>
+            {greeting}, {firstName}.
+          </h1>
+          <p className="text-sm text-muted-foreground font-mono mt-1.5">
+            {new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
+          </p>
+        </div>
+      </div>
+
+      {hasOverdue && (
+        <div className="flex items-start gap-4 p-4 bg-red-50 border border-red-200 rounded-xl">
+          <div className="w-9 h-9 rounded-full bg-red-100 flex items-center justify-center shrink-0 mt-0.5">
+            <AlertCircle size={18} className="text-red-600" />
+          </div>
+          <div className="flex-1">
+            <p className="text-sm font-semibold text-red-800">Overdue {myOverdue.length > 1 ? "items" : "item"}</p>
+            <p className="text-xs text-red-600 mt-0.5">
+              {myOverdue.map(l => l.book).join(", ")} {myOverdue.length > 1 ? "are" : "is"} past due. Please return as soon as possible.
+            </p>
+          </div>
+          <button onClick={() => onNavigate("mybooks")} className="shrink-0 text-xs font-medium text-red-700 hover:text-red-900 transition-colors flex items-center gap-1">
+            View <ChevronRight size={12} />
+          </button>
+        </div>
+      )}
+
+      {readyReservations.map(res => (
+        <div key={res.id} className="flex items-start gap-4 p-4 bg-emerald-50 border border-emerald-200 rounded-xl">
+          <div className="w-9 h-9 rounded-full bg-emerald-100 flex items-center justify-center shrink-0 mt-0.5">
+            <BellRing size={18} className="text-emerald-600" />
+          </div>
+          <div className="flex-1">
+            <p className="text-sm font-semibold text-emerald-800">Book ready for collection!</p>
+            <p className="text-xs text-emerald-700 mt-0.5">
+              <span className="font-medium">"{res.bookTitle}"</span> is available. Please collect it by <span className="font-mono font-medium">{res.claimBy}</span>.
+            </p>
+          </div>
+          <button onClick={() => onNavigate("mybooks")} className="shrink-0 text-xs font-medium text-emerald-700 hover:text-emerald-900 transition-colors flex items-center gap-1">
+            Details <ChevronRight size={12} />
+          </button>
+        </div>
+      ))}
+
+      {unreadNotifs.length > 0 && readyReservations.length === 0 && (
+        <div className="flex items-start gap-4 p-4 bg-blue-50 border border-blue-200 rounded-xl">
+          <BellRing size={18} className="text-blue-600 mt-0.5 shrink-0" />
+          <div className="flex-1">
+            <p className="text-sm font-semibold text-blue-800">{unreadNotifs.length} new update{unreadNotifs.length > 1 ? "s" : ""}</p>
+            <p className="text-xs text-blue-700 mt-0.5">{unreadNotifs[0].message}</p>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div onClick={() => onNavigate("mybooks")} className="bg-primary text-primary-foreground rounded-xl p-5 cursor-pointer hover:opacity-90 transition-opacity">
+          <p className="text-xs font-mono uppercase tracking-widest text-primary-foreground/60">Checked Out</p>
+          <p className="text-4xl font-semibold mt-2" style={{ fontFamily: "'Crimson Pro', serif" }}>{myActive.length + myOverdue.length}</p>
+          <p className="text-xs text-primary-foreground/60 mt-1">books held</p>
+        </div>
+        <div className="bg-card border border-border rounded-xl p-5">
+          <p className="text-xs font-mono uppercase tracking-widest text-muted-foreground">Overdue</p>
+          <p className={`text-4xl font-semibold mt-2 ${myOverdue.length > 0 ? "text-destructive" : "text-foreground"}`} style={{ fontFamily: "'Crimson Pro', serif" }}>{myOverdue.length}</p>
+          <p className="text-xs text-muted-foreground mt-1">past due</p>
+        </div>
+        <div className="bg-card border border-border rounded-xl p-5">
+          <p className="text-xs font-mono uppercase tracking-widest text-muted-foreground">Total Read</p>
+          <p className="text-4xl font-semibold mt-2 text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>{member.loans}</p>
+          <p className="text-xs text-muted-foreground mt-1">lifetime</p>
+        </div>
+        <div onClick={() => onNavigate("mybooks")} className="bg-card border border-border rounded-xl p-5 cursor-pointer hover:bg-secondary/50 transition-colors">
+          <p className="text-xs font-mono uppercase tracking-widest text-muted-foreground">Reservations</p>
+          <p className="text-4xl font-semibold mt-2 text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>{myReservations.filter(r => r.status === "waiting" || r.status === "ready").length}</p>
+          <p className="text-xs text-muted-foreground mt-1">in queue</p>
+        </div>
+      </div>
+
+      {(myActive.length + myOverdue.length) > 0 && (
+        <div>
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Currently Borrowed</h2>
+            <button onClick={() => onNavigate("mybooks")} className="text-xs text-muted-foreground hover:text-primary transition-colors flex items-center gap-1 font-medium">
+              View all <ChevronRight size={12} />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {[...myOverdue, ...myActive].slice(0, 4).map(loan => {
+              const book = books.find(b => b.id === loan.bookId);
+              const days = daysUntil(loan.due);
+              const isOverdue = loan.status === "overdue";
+              return (
+                <div key={loan.id} className={`flex gap-4 p-4 rounded-xl border transition-colors cursor-pointer hover:shadow-md ${isOverdue ? "border-red-200 bg-red-50/50" : "bg-card border-border"}`} onClick={() => book && onSelectBook(book)}>
+                  <div className="w-14 h-20 rounded-lg overflow-hidden bg-secondary shrink-0">
+                    {book?.cover && <img src={book.cover} alt={loan.book} className="w-full h-full object-cover" />}
+                  </div>
+                  <div className="flex-1 min-w-0 flex flex-col justify-between">
+                    <div>
+                      <p className="font-medium text-foreground text-sm leading-snug line-clamp-2">{loan.book}</p>
+                      <p className="text-xs text-muted-foreground mt-1">{book?.author}</p>
+                    </div>
+                    <div className={`text-xs font-mono font-medium mt-2 ${isOverdue ? "text-red-600" : days <= 3 ? "text-amber-600" : "text-muted-foreground"}`}>
+                      {isOverdue ? `${Math.abs(days)}d overdue` : days === 0 ? "Due today" : `Due in ${days}d`}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div>
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Available Now</h2>
+          <button onClick={() => onNavigate("browse")} className="text-xs text-muted-foreground hover:text-primary transition-colors flex items-center gap-1 font-medium">
+            Browse all <ChevronRight size={12} />
+          </button>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          {featuredBooks.map(book => (
+            <div key={book.id} className="group flex flex-col gap-3 cursor-pointer" onClick={() => onSelectBook(book)}>
+              <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-secondary">
+                {book.cover && <img src={book.cover} alt={book.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />}
+                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-center justify-center">
+                  <span className="opacity-0 group-hover:opacity-100 transition-opacity text-white text-xs font-medium bg-black/50 px-3 py-1.5 rounded-full">View details</span>
+                </div>
+              </div>
+              <div>
+                <p className="text-sm font-medium text-foreground leading-snug line-clamp-2">{book.title}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{book.author}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MemberMyBooks({ myActive, myOverdue, books, myRequests, myReservations, onSelectBook, onCancelRequest, onCancelReservation }: {
+  myActive: Loan[]; myOverdue: Loan[]; books: Book[];
+  myRequests: BorrowRequest[]; myReservations: Reservation[];
+  onSelectBook: (b: Book) => void;
+  onCancelRequest: (id: string) => void;
+  onCancelReservation: (id: string) => void;
+}) {
+  const [tab, setTab] = useState<"borrowed" | "requests" | "reservations">("borrowed");
+  const allCurrent = [...myOverdue, ...myActive];
+  const activeReqs = myRequests.filter(r => r.status !== "cancelled");
+  const activeRes = myReservations.filter(r => r.status !== "cancelled" && r.status !== "expired" && r.status !== "claimed");
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div>
+        <h1 className="text-3xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>My Books</h1>
+      </div>
+
+      <div className="flex gap-2 flex-wrap">
+        {([
+          { id: "borrowed", label: "Borrowed", count: allCurrent.length },
+          { id: "requests", label: "Requests", count: activeReqs.length },
+          { id: "reservations", label: "Reservations", count: activeRes.length },
+        ] as const).map(t => (
+          <button key={t.id} onClick={() => setTab(t.id)} className={`px-3 py-1.5 rounded text-xs font-mono uppercase tracking-wide transition-colors ${tab === t.id ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:bg-secondary"}`}>
+            {t.label} ({t.count})
+          </button>
+        ))}
+      </div>
+
+      {tab === "borrowed" && (
+        allCurrent.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-24 gap-4">
+            <div className="w-16 h-16 rounded-full bg-secondary flex items-center justify-center"><BookOpen size={28} className="text-muted-foreground" /></div>
+            <div className="text-center"><p className="font-medium text-foreground">No books checked out</p><p className="text-sm text-muted-foreground mt-1">Visit Browse to explore the catalog.</p></div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {allCurrent.map(loan => {
+              const book = books.find(b => b.id === loan.bookId);
+              const days = daysUntil(loan.due);
+              const isOverdue = loan.status === "overdue";
+              const isUrgent = !isOverdue && days <= 3;
+              return (
+                <div key={loan.id} className={`flex gap-5 p-5 rounded-xl border ${isOverdue ? "border-red-200 bg-red-50/40" : "bg-card border-border"}`}>
+                  <div className="w-16 h-24 rounded-lg overflow-hidden bg-secondary shrink-0">
+                    {book?.cover && <img src={book.cover} alt={loan.book} className="w-full h-full object-cover" />}
+                  </div>
+                  <div className="flex-1 min-w-0 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-foreground">{loan.book}</p>
+                          <p className="text-sm text-muted-foreground mt-0.5">{book?.author} · {book?.year}</p>
+                        </div>
+                        <StatusBadge status={loan.status} />
+                      </div>
+                      <div className="flex items-center gap-4 mt-3 text-xs font-mono text-muted-foreground">
+                        <span>Issued {loan.issued}</span>
+                        <span className="text-border">·</span>
+                        <span className={isOverdue ? "text-red-600 font-medium" : isUrgent ? "text-amber-600 font-medium" : ""}>
+                          {isOverdue ? `${Math.abs(days)}d overdue` : `Due ${loan.due} (${days}d left)`}
+                        </span>
+                      </div>
+                    </div>
+                    {isOverdue && <div className="mt-3 inline-flex items-center gap-1.5 text-xs text-red-600 bg-red-100 px-3 py-1.5 rounded-full font-medium w-fit"><AlertCircle size={11} /> Return as soon as possible</div>}
+                    {isUrgent && !isOverdue && <div className="mt-3 inline-flex items-center gap-1.5 text-xs text-amber-700 bg-amber-100 px-3 py-1.5 rounded-full font-medium w-fit"><Clock size={11} /> Due soon</div>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {tab === "requests" && (
+        activeReqs.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-24 gap-4">
+            <div className="w-16 h-16 rounded-full bg-secondary flex items-center justify-center"><Send size={28} className="text-muted-foreground" /></div>
+            <p className="text-muted-foreground text-sm">No borrow requests yet. Browse books to request one.</p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {activeReqs.map(req => {
+              const book = books.find(b => b.id === req.bookId);
+              const isClickable = req.status === "pending";
+              return (
+                <div key={req.id}
+                  onClick={() => isClickable && book && onSelectBook(book)}
+                  className={`flex gap-4 p-5 rounded-xl bg-card border border-border transition-all ${isClickable ? "cursor-pointer hover:shadow-md hover:border-primary/30" : ""}`}>
+                  <div className="w-14 h-20 rounded-lg overflow-hidden bg-secondary shrink-0">
+                    {book?.cover && <img src={book.cover} alt={req.bookTitle} className="w-full h-full object-cover" />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-foreground">{req.bookTitle}</p>
+                        <p className="text-xs font-mono text-muted-foreground mt-1">Requested {req.requestedAt}</p>
+                        {req.pickupBy && <p className="text-xs text-emerald-700 font-mono mt-0.5">Pick up by {req.pickupBy}</p>}
+                      </div>
+                      <StatusBadge status={req.status} />
+                    </div>
+                    {req.status === "accepted" && (
+                      <div className="mt-3 flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">
+                        <CheckCircle2 size={13} /> Visit the library to collect your book before {req.pickupBy}.
+                      </div>
+                    )}
+                    {req.status === "rejected" && (
+                      <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground bg-secondary px-3 py-2 rounded-lg">
+                        <Info size={13} /> Request was not approved. Please visit the library for more info.
+                      </div>
+                    )}
+                    {req.status === "pending" && (
+                      <p className="mt-3 text-xs text-muted-foreground">Awaiting librarian review… Tap to cancel.</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {tab === "reservations" && (
+        activeRes.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-24 gap-4">
+            <div className="w-16 h-16 rounded-full bg-secondary flex items-center justify-center"><Bookmark size={28} className="text-muted-foreground" /></div>
+            <p className="text-muted-foreground text-sm">No active reservations.</p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {activeRes.map(res => {
+              const book = books.find(b => b.id === res.bookId);
+              const isReady = res.status === "ready";
+              const isClickable = res.status === "waiting";
+              return (
+                <div key={res.id}
+                  onClick={() => isClickable && book && onSelectBook(book)}
+                  className={`flex gap-4 p-5 rounded-xl border transition-all ${isReady ? "border-emerald-200 bg-emerald-50/40" : "bg-card border-border"} ${isClickable ? "cursor-pointer hover:shadow-md hover:border-primary/30" : ""}`}>
+                  <div className="w-14 h-20 rounded-lg overflow-hidden bg-secondary shrink-0">
+                    {book?.cover && <img src={book.cover} alt={res.bookTitle} className="w-full h-full object-cover" />}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-foreground">{res.bookTitle}</p>
+                        <p className="text-xs font-mono text-muted-foreground mt-1">Reserved {res.reservedAt}</p>
+                      </div>
+                      <StatusBadge status={res.status} />
+                    </div>
+                    {isReady ? (
+                      <div className="mt-3">
+                        <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-100 px-3 py-2 rounded-lg font-medium">
+                          <BellRing size={13} /> Book is ready! Collect it by {res.claimBy}.
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-xs text-muted-foreground">You are <span className="font-semibold text-foreground">#{res.queuePosition}</span> in queue. Tap to cancel.</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+function MemberHistory({ myHistory, books }: { myHistory: Loan[]; books: Book[] }) {
+  return (
+    <div className="flex flex-col gap-8">
+      <div>
+        <h1 className="text-3xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>Reading History</h1>
+        <p className="text-sm text-muted-foreground mt-1">{myHistory.length} books returned</p>
+      </div>
+      {myHistory.length === 0 ? (
+        <div className="flex flex-col items-center justify-center py-24 gap-4">
+          <div className="w-16 h-16 rounded-full bg-secondary flex items-center justify-center"><History size={28} className="text-muted-foreground" /></div>
+          <p className="text-muted-foreground text-sm">No borrowing history yet.</p>
+        </div>
+      ) : (
+        <div className="bg-card border border-border rounded-xl overflow-hidden">
+          {myHistory.map((loan, i) => {
+            const book = books.find(b => b.id === loan.bookId);
+            return (
+              <div key={loan.id} className={`flex items-center gap-4 px-5 py-4 ${i < myHistory.length - 1 ? "border-b border-border" : ""} hover:bg-secondary/30 transition-colors`}>
+                <div className="w-10 h-14 rounded-md overflow-hidden bg-secondary shrink-0">
+                  {book?.cover && <img src={book.cover} alt={loan.book} className="w-full h-full object-cover" />}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-medium text-foreground text-sm">{loan.book}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">{book?.author}</p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-xs font-mono text-muted-foreground">{loan.issued} → {loan.due}</p>
+                  <div className="mt-1 flex justify-end"><StatusBadge status="returned" /></div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MemberBrowse({ books, search, setSearch, onSelectBook, myRequests, myReservations }: {
+  books: Book[]; search: string; setSearch: (s: string) => void;
+  onSelectBook: (b: Book) => void;
+  myRequests: BorrowRequest[]; myReservations: Reservation[];
+}) {
+  const [genre, setGenre] = useState("All");
+  const [availability, setAvailability] = useState<"all" | "available">("all");
+  const genres = ["All", ...Array.from(new Set(books.map(b => b.genre))).sort()];
+  const filtered = books.filter(b => {
+    const matchSearch = b.title.toLowerCase().includes(search.toLowerCase()) || b.author.toLowerCase().includes(search.toLowerCase());
+    const matchGenre = genre === "All" || b.genre === genre;
+    const matchAvail = availability === "all" || b.available > 0;
+    return matchSearch && matchGenre && matchAvail;
+  });
+
+  const getBookState = (bookId: string) => {
+    const req = myRequests.find(r => r.bookId === bookId && (r.status === "pending" || r.status === "accepted"));
+    const res = myReservations.find(r => r.bookId === bookId && (r.status === "waiting" || r.status === "ready"));
+    if (req) return { label: req.status === "accepted" ? "Approved" : "Requested", color: "text-blue-700 bg-blue-100" };
+    if (res) return { label: res.status === "ready" ? "Ready!" : `#${res.queuePosition}`, color: res.status === "ready" ? "text-emerald-700 bg-emerald-100" : "text-amber-700 bg-amber-100" };
+    return null;
+  };
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div>
+        <h1 className="text-3xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>Browse Catalog</h1>
+        <p className="text-sm text-muted-foreground mt-1">{books.length} titles in the collection</p>
+      </div>
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="flex gap-2 flex-wrap">
+          <select value={genre} onChange={e => setGenre(e.target.value)} className="px-3 py-2 rounded-lg border border-border bg-card text-sm text-foreground outline-none cursor-pointer hover:bg-secondary transition-colors">
+            {genres.map(g => <option key={g}>{g}</option>)}
+          </select>
+          <button onClick={() => setAvailability(v => v === "all" ? "available" : "all")}
+            className={`px-3 py-2 rounded-lg border text-sm transition-colors ${availability === "available" ? "bg-primary text-primary-foreground border-primary" : "bg-card border-border text-foreground hover:bg-secondary"}`}>
+            Available only
+          </button>
+        </div>
+      </div>
+      <p className="text-xs font-mono text-muted-foreground">{filtered.length} result{filtered.length !== 1 ? "s" : ""}</p>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
+        {filtered.map(book => {
+          const state = getBookState(book.id);
+          return (
+            <div key={book.id} className="group flex flex-col gap-3 cursor-pointer" onClick={() => onSelectBook(book)}>
+              <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-secondary">
+                {book.cover
+                  ? <img src={book.cover} alt={book.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+                  : <div className="w-full h-full flex items-center justify-center"><BookOpen size={32} className="text-muted-foreground/40" /></div>
+                }
+                {book.available === 0 && !state && (
+                  <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                    <span className="text-white text-xs font-mono font-medium tracking-wide">Unavailable</span>
+                  </div>
+                )}
+                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-end justify-center pb-3">
+                  <span className="opacity-0 group-hover:opacity-100 transition-opacity text-white text-xs font-medium bg-black/60 px-3 py-1 rounded-full">View details</span>
+                </div>
+                {state && (
+                  <span className={`absolute top-2 left-2 text-xs font-mono font-medium px-2 py-0.5 rounded ${state.color}`}>{state.label}</span>
+                )}
+              </div>
+              <div>
+                <p className="text-sm font-medium text-foreground leading-snug line-clamp-2">{book.title}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{book.author} · {book.year}</p>
+                <div className="flex items-center justify-between mt-2">
+                  <span className="text-xs px-2 py-0.5 rounded bg-secondary text-muted-foreground">{book.genre}</span>
+                  <span className={`text-xs font-mono font-medium ${book.available === 0 ? "text-destructive" : "text-emerald-700"}`}>
+                    {book.available > 0 ? `${book.available} avail.` : "Out"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {filtered.length === 0 && (
+        <div className="flex flex-col items-center justify-center py-20 gap-4">
+          <div className="w-14 h-14 rounded-full bg-secondary flex items-center justify-center"><Search size={22} className="text-muted-foreground" /></div>
+          <p className="text-sm text-muted-foreground">No books match your filters.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════
+// LOGIN SCREEN — with MFA step
+// ══════════════════════════════════════════════════════════════
+
+function LoginScreen({ onLogin, members }: { onLogin: (role: Role, memberId?: string) => void; members: Member[] }) {
+  const [tab, setTab] = useState<Role>("admin");
+  const [user, setUser] = useState("");
+  const [pass, setPass] = useState("");
+  const [error, setError] = useState("");
+  const [step, setStep] = useState<"credentials" | "mfa">("credentials");
+  const [pending, setPending] = useState<{ role: Role; memberId?: string } | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaError, setMfaError] = useState("");
+
+  const reset = () => { setUser(""); setPass(""); setError(""); setStep("credentials"); setPending(null); setMfaCode(""); setMfaError(""); };
+
+  const submitCredentials = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    if (tab === "admin") {
+      if (user === "librarian" && pass === "library123") {
+        setPending({ role: "admin" });
+        setStep("mfa");
+      } else {
+        setError("Invalid credentials. Try librarian / library123");
+      }
+    } else {
+      const member = members.find(m => m.email.toLowerCase() === user.toLowerCase());
+      if (member && pass === "member123") {
+        if (member.status === "suspended") { setError("Your account has been suspended. Contact the library."); return; }
+        setPending({ role: "member", memberId: member.id });
+        setStep("mfa");
+      } else {
+        setError("No account found. Try priya.nair@domain.in / member123");
+      }
+    }
+  };
+
+  const submitMfa = (e: React.FormEvent) => {
+    e.preventDefault();
+    setMfaError("");
+    if (mfaCode === "123456" && pending) {
+      onLogin(pending.role, pending.memberId);
+    } else {
+      setMfaError("Invalid verification code. Use the code shown below.");
+    }
+  };
+
+  if (step === "mfa") {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center p-4" style={{ fontFamily: "'Nunito', sans-serif" }}>
+        <div className="w-full max-w-sm">
+          <div className="flex flex-col items-center mb-8">
+            <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mb-4 shadow-lg">
+              <Smartphone size={26} className="text-primary-foreground" />
+            </div>
+            <h1 className="text-3xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>Verify your identity</h1>
+            <p className="text-sm text-muted-foreground mt-2 text-center">Enter the 6-digit verification code sent to your device.</p>
+          </div>
+          <form onSubmit={submitMfa} className="bg-card border border-border rounded-xl p-6 flex flex-col gap-4 shadow-sm">
+            <Field label="Verification Code">
+              <input
+                className={`${inputCls} text-center text-xl tracking-[0.5em] font-mono`}
+                placeholder="000000"
+                value={mfaCode}
+                onChange={e => { setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6)); setMfaError(""); }}
+                maxLength={6}
+                autoFocus
+              />
+            </Field>
+            {mfaError && <p className="text-xs text-destructive font-mono leading-relaxed">{mfaError}</p>}
+            <button type="submit" disabled={mfaCode.length !== 6}
+              className="w-full py-2.5 rounded bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity mt-1 disabled:opacity-40 disabled:cursor-not-allowed">
+              Verify & Sign In
+            </button>
+            <button type="button" onClick={reset} className="w-full text-xs text-muted-foreground hover:text-foreground transition-colors text-center">
+              ← Back to sign in
+            </button>
+          </form>
+          <div className="mt-4 p-3 bg-card/60 border border-border rounded-lg text-xs text-muted-foreground font-mono">
+            <p className="flex items-center gap-2"><Lock size={11} /><span className="text-foreground">Demo code:</span> 123456</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background flex items-center justify-center p-4" style={{ fontFamily: "'Nunito', sans-serif" }}>
+      <div className="w-full max-w-sm">
+        <div className="flex flex-col items-center mb-8">
+          <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mb-4 shadow-lg">
+            <BookOpen size={26} className="text-primary-foreground" />
+          </div>
+          <h1 className="text-4xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>Athenaeum</h1>
+          <p className="text-sm text-muted-foreground mt-1">Library Management System</p>
+        </div>
+        <div className="flex bg-secondary rounded-lg p-1 mb-6">
+          {([["admin", "Admin / Librarian"], ["member", "Member"]] as const).map(([role, label]) => (
+            <button key={role} onClick={() => { setTab(role); reset(); }}
+              className={`flex-1 py-2 rounded-md text-sm font-medium transition-all ${tab === role ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <form onSubmit={submitCredentials} className="bg-card border border-border rounded-xl p-6 flex flex-col gap-4 shadow-sm">
+          <Field label={tab === "admin" ? "Username" : "Email Address"}>
+            <input className={inputCls} placeholder={tab === "admin" ? "librarian" : "your@email.com"} value={user} onChange={e => { setUser(e.target.value); setError(""); }} autoComplete={tab === "admin" ? "username" : "email"} />
+          </Field>
+          <Field label="Password">
+            <input className={inputCls} type="password" placeholder="••••••••" value={pass} onChange={e => { setPass(e.target.value); setError(""); }} autoComplete="current-password" />
+          </Field>
+          {error && <p className="text-xs text-destructive font-mono leading-relaxed">{error}</p>}
+          <button type="submit" className="w-full py-2.5 rounded bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity mt-1">
+            Continue →
+          </button>
+        </form>
+        <div className="mt-4 p-3 bg-card/60 border border-border rounded-lg text-xs text-muted-foreground font-mono space-y-1">
+          {tab === "admin"
+            ? <p><span className="text-foreground">Admin:</span> librarian / library123</p>
+            : <>
+              <p><span className="text-foreground">Member 1:</span> priya.nair@domain.in / member123</p>
+              <p><span className="text-foreground">Member 2:</span> sofia.reyes@mail.com / member123</p>
+            </>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════
+// ROOT
+// ══════════════════════════════════════════════════════════════
+
+export default function App() {
+  const [session, setSession] = useState<{ role: Role; memberId?: string } | null>(null);
+  const [books, setBooks] = useState<Book[]>(initialBooks);
+  const [loans, setLoans] = useState<Loan[]>(initialLoans);
+  const [members, setMembers] = useState<Member[]>(initialMembers);
+  const [borrowRequests, setBorrowRequests] = useState<BorrowRequest[]>(initialBorrowRequests);
+  const [reservations, setReservations] = useState<Reservation[]>(initialReservations);
+  const [notifications, setNotifications] = useState<AppNotification[]>(initialNotifications);
+  const [darkMode, setDarkMode] = useState(false);
+  const [adminName, setAdminName] = useState("Kathryn Rowe");
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", darkMode);
+  }, [darkMode]);
+
+  const handleLogin = (role: Role, memberId?: string) => setSession({ role, memberId });
+  const handleLogout = () => setSession(null);
+
+  const handleRequestBorrow = (memberId: string, memberName: string, bookId: string) => {
+    const book = books.find(b => b.id === bookId);
+    if (!book) return;
+    const req: BorrowRequest = {
+      id: nid(), memberId, memberName,
+      bookId, bookTitle: book.title,
+      requestedAt: todayStr(), status: "pending",
+    };
+    setBorrowRequests(prev => [...prev, req]);
+    setNotifications(prev => [...prev, {
+      id: nid(), to: "librarian", type: "borrow_request",
+      message: `${memberName} has requested to borrow "${book.title}".`,
+      createdAt: todayStr(), read: false,
+      relatedBookId: bookId, relatedRequestId: req.id,
+    }]);
+  };
+
+  const handleReserve = (memberId: string, memberName: string, bookId: string) => {
+    const book = books.find(b => b.id === bookId);
+    if (!book) return;
+    const queueLen = reservations.filter(r => r.bookId === bookId && (r.status === "waiting" || r.status === "ready")).length;
+    const res: Reservation = {
+      id: nid(), memberId, memberName,
+      bookId, bookTitle: book.title,
+      reservedAt: todayStr(), status: "waiting",
+      queuePosition: queueLen + 1,
+    };
+    setReservations(prev => [...prev, res]);
+  };
+
+  const handleCancelRequest = (reqId: string) => {
+    setBorrowRequests(prev => prev.map(r => r.id === reqId ? { ...r, status: "cancelled" } : r));
+  };
+
+  const handleCancelReservation = (resId: string) => {
+    const res = reservations.find(r => r.id === resId);
+    if (!res) return;
+    setReservations(prev => prev.map(r => {
+      if (r.id === resId) return { ...r, status: "cancelled" };
+      if (r.bookId === res.bookId && r.status === "waiting" && r.queuePosition > res.queuePosition)
+        return { ...r, queuePosition: r.queuePosition - 1 };
+      return r;
+    }));
+  };
+
+  const handleUpdateMemberName = (memberId: string, name: string) => {
+    setMembers(prev => prev.map(m => m.id === memberId ? { ...m, name } : m));
+  };
+
+  const handleMarkMemberNotifRead = (memberId: string) => {
+    setNotifications(prev => prev.map(n => n.to === memberId ? { ...n, read: true } : n));
+  };
+
+  if (!session) return <LoginScreen onLogin={handleLogin} members={members} />;
+
+  if (session.role === "member") {
+    const member = members.find(m => m.id === session.memberId);
+    if (!member) return <LoginScreen onLogin={handleLogin} members={members} />;
+    const myRequests = borrowRequests.filter(r => r.memberId === member.id);
+    const myReservations = reservations.filter(r => r.memberId === member.id);
+    const myNotifications = notifications.filter(n => n.to === member.id);
+    return (
+      <MemberDashboard
+        member={member} loans={loans} books={books}
+        borrowRequests={myRequests} reservations={myReservations} notifications={myNotifications}
+        onLogout={handleLogout}
+        onRequestBorrow={handleRequestBorrow}
+        onReserve={handleReserve}
+        onCancelRequest={handleCancelRequest}
+        onCancelReservation={handleCancelReservation}
+        darkMode={darkMode}
+        setDarkMode={setDarkMode}
+        onUpdateName={(name) => handleUpdateMemberName(member.id, name)}
+        onMarkNotifRead={() => handleMarkMemberNotifRead(member.id)}
+      />
+    );
+  }
+
+  return (
+    <AdminDashboard
+      onLogout={handleLogout}
+      books={books} loans={loans} members={members}
+      borrowRequests={borrowRequests} reservations={reservations} notifications={notifications}
+      setBooks={setBooks} setLoans={setLoans} setMembers={setMembers}
+      setBorrowRequests={setBorrowRequests} setReservations={setReservations} setNotifications={setNotifications}
+      darkMode={darkMode} setDarkMode={setDarkMode}
+      adminName={adminName} setAdminName={setAdminName}
+    />
+  );
+}
