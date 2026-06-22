@@ -36,7 +36,9 @@ firebase-debug.log
 firestore-debug.log
 ui-debug.log
 
+# Documentation files (generated during development)
 CodexWeekly-Report.md
 QUICK_FIX_PERMISSIONS.md
 ATTRIBUTIONS.md
 Firebase_setup_guide.md
+docs/
