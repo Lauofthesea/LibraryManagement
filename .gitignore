@@ -29,8 +29,14 @@ dist-ssr
 .env.production
 
 # Firebase
+**/firebase/config.ts
 .firebase
 .firebaserc
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
+
+CodexWeekly-Report.md
+QUICK_FIX_PERMISSIONS.md
+ATTRIBUTIONS.md
+Firebase_setup_guide.md

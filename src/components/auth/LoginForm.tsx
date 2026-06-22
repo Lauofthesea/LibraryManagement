@@ -21,19 +21,12 @@ import {
   Lock,
   User as UserIcon,
   Shield,
-  KeyRound,
   RefreshCw,
   Wifi,
   Eye,
   EyeOff,
 } from "lucide-react";
-import {
-  signIn,
-  signUp,
-  generateMFACode,
-  verifyMFACode,
-  enableMFA,
-} from "../../services/mockAuthService";
+import { signIn, signUp } from "../../services/authService";
 import {
   generatePasswordResetToken,
   redeemPasswordResetToken,
@@ -148,117 +141,6 @@ function HTTPSBadge() {
           ? "Secured with HTTPS / TLS"
           : "Warning: connection is not encrypted"}
       </span>
-    </div>
-  );
-}
-
-// ── ISO 27001 #4 — MFA Step ───────────────────────────────────
-function MFAStep({
-  uid,
-  mockCode,
-  context,
-  onSuccess,
-  onCancel,
-}: {
-  uid: string;
-  mockCode: string;
-  context: "login" | "signup";
-  onSuccess: () => void;
-  onCancel: () => void;
-}) {
-  const [code, setCode] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
-    await new Promise((r) => setTimeout(r, 400));
-    const ok = verifyMFACode(uid, code.trim());
-    setLoading(false);
-    if (!ok) {
-      setError("Invalid or expired verification code");
-      return;
-    }
-    onSuccess();
-  };
-
-  return (
-    <div className="bg-card border border-border rounded-xl p-6 flex flex-col gap-4 shadow-sm">
-      <div className="flex items-center gap-3 pb-1">
-        <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-          <Shield size={16} className="text-primary" />
-        </div>
-        <div>
-          <p className="text-sm font-semibold text-foreground">
-            {context === "signup" ? "Verify Your Identity" : "Two-Factor Verification"}
-          </p>
-          <p className="text-xs text-muted-foreground">ISO 27001 A.9.4.2 — MFA required</p>
-        </div>
-      </div>
-
-      <p className="text-xs text-muted-foreground">
-        {context === "signup"
-          ? "Enter the 6-digit code to confirm your account registration."
-          : "Enter the 6-digit code to complete sign in."}
-      </p>
-
-      {/* Mock: show the OTP so the user can complete the flow */}
-      <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-center">
-        <p className="text-xs text-blue-700 mb-1">
-          Mock mode — in production this is sent to your device
-        </p>
-        <p className="text-2xl font-mono font-bold text-blue-900 tracking-[0.3em]">
-          {mockCode}
-        </p>
-        <p className="text-xs text-blue-600 mt-1">Valid for 10 minutes · single use</p>
-      </div>
-
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-        <Field label="Verification Code">
-          <div className="relative">
-            <KeyRound size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <input
-              className={iconInputCls + " text-center tracking-[0.4em] font-mono text-lg"}
-              type="text"
-              inputMode="numeric"
-              maxLength={6}
-              placeholder="000000"
-              value={code}
-              onChange={(e) => {
-                setCode(e.target.value.replace(/\D/g, "").slice(0, 6));
-                setError("");
-              }}
-              autoComplete="one-time-code"
-              autoFocus
-              required
-            />
-          </div>
-        </Field>
-
-        {error && (
-          <div className="flex items-start gap-2 p-3 rounded bg-destructive/10 border border-destructive/20">
-            <AlertCircle size={13} className="text-destructive mt-0.5 shrink-0" />
-            <p className="text-xs text-destructive">{error}</p>
-          </div>
-        )}
-
-        <button
-          type="submit"
-          disabled={loading || code.length !== 6}
-          className="w-full py-2.5 rounded bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-        >
-          {loading ? <><Loader2 size={14} className="animate-spin" /> Verifying…</> : "Verify Code"}
-        </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          className="text-xs text-muted-foreground hover:text-foreground text-center transition-colors"
-        >
-          {context === "signup" ? "Cancel registration" : "Cancel and use a different account"}
-        </button>
-      </form>
     </div>
   );
 }
@@ -435,11 +317,6 @@ function LoginPanel({
   const [error, setError] = useState("");
   // ISO 27001 #20 — suspicious login warning
   const [suspiciousWarning, setSuspiciousWarning] = useState("");
-  // ISO 27001 #4 — MFA state
-  const [mfaPending, setMfaPending] = useState(false);
-  const [pendingUser, setPendingUser] = useState<User | null>(null);
-  const [mockOTP, setMockOTP] = useState("");
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -453,11 +330,8 @@ function LoginPanel({
       const warning = detectSuspiciousLogin(result.user.uid, email);
       if (warning) setSuspiciousWarning(warning);
 
-      // ISO 27001 #4 — MFA is ALWAYS required for all users
-      const otp = generateMFACode(result.user.uid);
-      setMockOTP(otp);
-      setPendingUser(result.user);
-      setMfaPending(true);
+      // Login successful
+      onSuccess(result.user);
     } catch (err: any) {
       setLoading(false);
       // ISO 27001 #8 — only swap the bare credential-mismatch message for the
@@ -467,25 +341,6 @@ function LoginPanel({
       setError(msg === "Invalid email or password" ? GENERIC_AUTH_ERROR : msg);
     }
   };
-
-  if (mfaPending && pendingUser) {
-    return (
-      <MFAStep
-        uid={pendingUser.uid}
-        mockCode={mockOTP}
-        context="login"
-        onSuccess={() => {
-          setMfaPending(false);
-          onSuccess(pendingUser!);
-        }}
-        onCancel={() => {
-          setMfaPending(false);
-          setPendingUser(null);
-          setMockOTP("");
-        }}
-      />
-    );
-  }
 
   return (
     <form onSubmit={handleSubmit} className="bg-card border border-border rounded-xl p-6 flex flex-col gap-4 shadow-sm">
@@ -767,11 +622,6 @@ function SignupPanel({
   const [showTerms, setShowTerms] = useState(false);
   const [showPrivacy, setShowPrivacy] = useState(false);
 
-  // ISO 27001 #4 — MFA enrollment state for signup
-  const [mfaPending, setMfaPending] = useState(false);
-  const [pendingUser, setPendingUser] = useState<User | null>(null);
-  const [mockOTP, setMockOTP] = useState("");
-
   const pwValidation = validatePassword(password);
   const showHints = password.length > 0;
   const passwordsMatch = password === confirmPassword;
@@ -793,40 +643,13 @@ function SignupPanel({
     setLoading(true);
     try {
       const user = await signUp(email, password, displayName, role);
-      const otp = generateMFACode(user.uid);
-      setMockOTP(otp);
-      setPendingUser(user);
-      setMfaPending(true);
+      onSuccess(user);
     } catch (err: any) {
       setError(err.message || "Failed to create account");
     } finally {
       setLoading(false);
     }
   };
-
-  if (mfaPending && pendingUser) {
-    return (
-      <MFAStep
-        uid={pendingUser.uid}
-        mockCode={mockOTP}
-        context="signup"
-        onSuccess={() => {
-          enableMFA(pendingUser.uid);
-          setMfaPending(false);
-          onSuccess({ ...pendingUser, mfaEnabled: true });
-        }}
-        onCancel={() => {
-          setMfaPending(false);
-          setPendingUser(null);
-          setMockOTP("");
-          setDisplayName("");
-          setEmail("");
-          setPassword("");
-          setConfirmPassword("");
-        }}
-      />
-    );
-  }
 
   return (
     <>

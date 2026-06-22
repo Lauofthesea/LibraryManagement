@@ -34,21 +34,19 @@ service cloud.firestore {
 
     // Users collection (includes both system users and members)
     match /users/{userId} {
+      // Users can read their own profile (bypass role check for self-reads to avoid circular dependencies)
       // Librarians/admins can read all users
-      // Users can read their own profile
-      allow read: if isSignedIn() && (isLibrarianOrAdmin() || request.auth.uid == userId);
+      allow read: if request.auth.uid == userId || isLibrarianOrAdmin();
       
-      // Users can create their own profile during signup
+      // Users can create their own profile during signup (bypass role check to avoid circular dependencies)
       // Librarians/admins can create new member profiles
-      allow create: if isSignedIn()
-        && (request.auth.uid == userId || isLibrarianOrAdmin());
+      allow create: if request.auth.uid == userId || isLibrarianOrAdmin();
       
       // Users can update their own profile (but not their role or email)
       // Librarians/admins can update any user
-      allow update: if isSignedIn() 
-        && (isLibrarianOrAdmin() 
-          || (request.auth.uid == userId 
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'email', 'createdAt'])));
+      allow update: if isLibrarianOrAdmin() 
+        || (request.auth.uid == userId 
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'email', 'createdAt']));
       
       // Only librarians/admins can delete users
       allow delete: if isLibrarianOrAdmin();
