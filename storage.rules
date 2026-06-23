@@ -1,0 +1,44 @@
+rules_version = '2';
+
+// Firebase Storage Security Rules
+service firebase.storage {
+  match /b/{bucket}/o {
+    
+    // Helper function to check if user is authenticated
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    // Helper function to check if user is librarian or admin
+    function isLibrarianOrAdmin() {
+      return isSignedIn() && 
+        (firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'librarian' ||
+         firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin');
+    }
+    
+    // Book covers - stored in /book-covers/ folder
+    match /book-covers/{fileName} {
+      // Anyone authenticated can read book covers
+      allow read: if isSignedIn();
+      
+      // Only librarians and admins can upload/update/delete book covers
+      allow write, delete: if isLibrarianOrAdmin();
+    }
+    
+    // User avatars - stored in /avatars/ folder
+    match /avatars/{fileName} {
+      // Anyone authenticated can read avatars
+      allow read: if isSignedIn();
+      
+      // Users can upload/update their own avatar (filename starts with their UID)
+      // Librarians and admins can upload/update any avatar
+      allow write: if isSignedIn() && 
+        (fileName.matches('^' + request.auth.uid + '_.*') || isLibrarianOrAdmin());
+      
+      // Users can delete their own avatar (filename starts with their UID)
+      // Librarians and admins can delete any avatar
+      allow delete: if isSignedIn() && 
+        (fileName.matches('^' + request.auth.uid + '_.*') || isLibrarianOrAdmin());
+    }
+  }
+}

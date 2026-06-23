@@ -12,10 +12,12 @@ import {
   orderBy,
   serverTimestamp,
   Timestamp,
+  setDoc,
 } from "firebase/firestore";
-import { db } from "../firebase/config";
+import { db, auth } from "../firebase/config";
 import { BorrowRequest, Reservation } from "../types";
 import { logAuditEvent } from "./auditService";
+import { getNextId } from "./counterService";
 
 /**
  * Get all borrow requests
@@ -34,6 +36,7 @@ export async function getAllBorrowRequests(): Promise<BorrowRequest[]> {
         requestedAt: (data.requestedAt as Timestamp).toDate(),
         status: data.status,
         pickupBy: data.pickupBy,
+        rejectionReason: data.rejectionReason,
       };
     });
   } catch (error) {
@@ -64,6 +67,7 @@ export async function getMemberBorrowRequests(memberId: string): Promise<BorrowR
         requestedAt: (data.requestedAt as Timestamp).toDate(),
         status: data.status,
         pickupBy: data.pickupBy,
+        rejectionReason: data.rejectionReason,
       };
     });
   } catch (error) {
@@ -82,6 +86,9 @@ export async function createBorrowRequest(
   bookTitle: string
 ): Promise<BorrowRequest> {
   try {
+    // Generate new request ID
+    const requestId = await getNextId("requests");
+    
     const requestData = {
       memberId,
       memberName,
@@ -91,7 +98,8 @@ export async function createBorrowRequest(
       status: "pending",
     };
 
-    const docRef = await addDoc(collection(db, "borrowRequests"), requestData);
+    // Use setDoc with generated ID
+    await setDoc(doc(db, "borrowRequests", requestId), requestData);
 
     // Log audit event
     await logAuditEvent({
@@ -104,7 +112,7 @@ export async function createBorrowRequest(
     });
 
     return {
-      id: docRef.id,
+      id: requestId,
       ...requestData,
       requestedAt: new Date(),
     };
@@ -120,30 +128,38 @@ export async function createBorrowRequest(
 export async function updateBorrowRequestStatus(
   requestId: string,
   status: BorrowRequest["status"],
-  userId: string,
-  userName: string,
-  pickupBy?: string
+  pickupBy?: string,
+  rejectionReason?: string
 ): Promise<void> {
   try {
     const updateData: any = {
       status,
       updatedAt: serverTimestamp(),
     };
-    
-    // Include pickupBy if provided (when accepting a request)
+
     if (pickupBy) {
       updateData.pickupBy = pickupBy;
     }
-    
+
+    if (rejectionReason) {
+      updateData.rejectionReason = rejectionReason;
+    }
+
     await updateDoc(doc(db, "borrowRequests", requestId), updateData);
 
+    // Prepare audit details without undefined values
+    const auditDetails: Record<string, any> = { status };
+    if (rejectionReason) {
+      auditDetails.rejectionReason = rejectionReason;
+    }
+
     await logAuditEvent({
-      userId,
-      userName,
+      userId: auth.currentUser?.uid || "system",
+      userName: auth.currentUser?.displayName || "System",
       action: "update_borrow_request",
       resourceType: "book",
       resourceId: requestId,
-      details: { status, pickupBy },
+      details: auditDetails,
     });
   } catch (error) {
     console.error("Failed to update borrow request:", error);
@@ -191,6 +207,7 @@ export async function getAllReservations(): Promise<Reservation[]> {
         queuePosition: data.queuePosition,
         claimBy: data.claimBy ? (data.claimBy as Timestamp).toDate() : undefined,
         notifiedAt: data.notifiedAt ? (data.notifiedAt as Timestamp).toDate() : undefined,
+        rejectionReason: data.rejectionReason,
       };
     });
   } catch (error) {
@@ -223,6 +240,7 @@ export async function getMemberReservations(memberId: string): Promise<Reservati
         queuePosition: data.queuePosition,
         claimBy: data.claimBy ? (data.claimBy as Timestamp).toDate() : undefined,
         notifiedAt: data.notifiedAt ? (data.notifiedAt as Timestamp).toDate() : undefined,
+        rejectionReason: data.rejectionReason,
       };
     });
   } catch (error) {
@@ -241,26 +259,21 @@ export async function createReservation(
   bookTitle: string
 ): Promise<Reservation> {
   try {
-    // Get current queue position for this book
-    const q = query(
-      collection(db, "reservations"),
-      where("bookId", "==", bookId),
-      where("status", "in", ["waiting", "ready"])
-    );
-    const querySnapshot = await getDocs(q);
-    const queuePosition = querySnapshot.size + 1;
-
+    // Generate new reservation ID
+    const reservationId = await getNextId("reservations");
+    
     const reservationData = {
       memberId,
       memberName,
       bookId,
       bookTitle,
       reservedAt: serverTimestamp(),
-      status: "waiting",
-      queuePosition,
+      status: "pending",  // Changed from "waiting" - needs admin approval
+      queuePosition: 0,   // Will be set when approved
     };
 
-    const docRef = await addDoc(collection(db, "reservations"), reservationData);
+    // Use setDoc with generated ID
+    await setDoc(doc(db, "reservations", reservationId), reservationData);
 
     await logAuditEvent({
       userId: memberId,
@@ -268,14 +281,14 @@ export async function createReservation(
       action: "create_reservation",
       resourceType: "book",
       resourceId: bookId,
-      details: { bookTitle, queuePosition },
+      details: { bookTitle },
     });
 
     return {
-      id: docRef.id,
+      id: reservationId,
       ...reservationData,
       reservedAt: new Date(),
-      status: "waiting" as const,
+      status: "pending" as const,
     };
   } catch (error) {
     console.error("Failed to create reservation:", error);
@@ -289,26 +302,74 @@ export async function createReservation(
 export async function updateReservationStatus(
   reservationId: string,
   status: Reservation["status"],
-  userId: string,
-  userName: string
+  rejectionReason?: string
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, "reservations", reservationId), {
+    const updateData: any = {
       status,
       updatedAt: serverTimestamp(),
-    });
+    };
+
+    if (rejectionReason) {
+      updateData.rejectionReason = rejectionReason;
+    }
+
+    await updateDoc(doc(db, "reservations", reservationId), updateData);
+
+    // Prepare audit details without undefined values
+    const auditDetails: Record<string, any> = { status };
+    if (rejectionReason) {
+      auditDetails.rejectionReason = rejectionReason;
+    }
 
     await logAuditEvent({
-      userId,
-      userName,
+      userId: auth.currentUser?.uid || "system",
+      userName: auth.currentUser?.displayName || "System",
       action: "update_reservation",
       resourceType: "book",
       resourceId: reservationId,
-      details: { status },
+      details: auditDetails,
     });
   } catch (error) {
     console.error("Failed to update reservation:", error);
     throw new Error("Failed to update reservation");
+  }
+}
+
+/**
+ * Approve a reservation (admin function)
+ */
+export async function approveReservation(
+  reservationId: string,
+  bookId: string
+): Promise<void> {
+  try {
+    // Get current queue position for this book
+    const q = query(
+      collection(db, "reservations"),
+      where("bookId", "==", bookId),
+      where("status", "in", ["waiting", "ready"])
+    );
+    const querySnapshot = await getDocs(q);
+    const queuePosition = querySnapshot.size + 1;
+
+    await updateDoc(doc(db, "reservations", reservationId), {
+      status: "waiting",
+      queuePosition,
+      updatedAt: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+      userId: auth.currentUser?.uid || "system",
+      userName: auth.currentUser?.displayName || "System",
+      action: "approve_reservation",
+      resourceType: "book",
+      resourceId: reservationId,
+      details: { queuePosition },
+    });
+  } catch (error) {
+    console.error("Failed to approve reservation:", error);
+    throw new Error("Failed to approve reservation");
   }
 }
 

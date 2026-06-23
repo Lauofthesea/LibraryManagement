@@ -10,10 +10,12 @@ import {
   serverTimestamp,
   query,
   where,
+  setDoc,
 } from "firebase/firestore";
 import { db } from "../firebase/config";
 import { Member } from "../types";
 import { logAuditEvent } from "./auditService";
+import { getNextId } from "./counterService";
 
 /**
  * Get all members
@@ -22,21 +24,49 @@ export async function getAllMembers(): Promise<Member[]> {
   try {
     const snapshot = await getDocs(collection(db, "users"));
     
-    return snapshot.docs
+    const members = snapshot.docs
       .map(doc => {
         const data = doc.data();
-        return {
+        
+        // Safely handle different date formats
+        let joinedDate = new Date();
+        try {
+          if (data.joined?.toDate) {
+            joinedDate = data.joined.toDate();
+          } else if (data.createdAt?.toDate) {
+            joinedDate = data.createdAt.toDate();
+          } else if (data.joined) {
+            joinedDate = new Date(data.joined);
+          } else if (data.createdAt) {
+            joinedDate = new Date(data.createdAt);
+          }
+        } catch (e) {
+          joinedDate = new Date(); // Fallback to current date
+        }
+        
+        const member = {
           id: doc.id,
           name: data.name || data.displayName || "Unknown",
           email: data.email,
           role: data.role,
-          joined: data.joined?.toDate() || data.createdAt?.toDate() || new Date(),
+          joined: joinedDate,
           totalLoans: data.totalLoans || 0,
           activeLoans: data.activeLoans || 0,
           status: data.status || "active",
+          photoURL: data.photoURL || undefined, // Add photoURL field
         } as Member;
+        
+        // Log member with photoURL for debugging
+        if (member.name === "Sana" || data.photoURL) {
+          console.log(`👤 Member ${member.name}: photoURL=${member.photoURL ? member.photoURL.substring(0, 30) + "..." : "NONE"}`);
+        }
+        
+        return member;
       })
       .filter(user => user.role === "student" || user.role === "librarian");
+    
+    console.log(`✅ Loaded ${members.length} members`);
+    return members;
   } catch (error) {
     console.error("Failed to get members:", error);
     return [];
@@ -88,6 +118,9 @@ export async function addMember(
       throw new Error("A member with this email already exists");
     }
 
+    // Generate new ID
+    const memberId = await getNextId("members");
+
     const newMember = {
       ...memberData,
       joined: serverTimestamp(),
@@ -96,7 +129,8 @@ export async function addMember(
       status: "active",
     };
 
-    const memberRef = await addDoc(collection(db, "users"), newMember);
+    // Use setDoc with generated ID instead of addDoc
+    await setDoc(doc(db, "users", memberId), newMember);
 
     // Log audit event
     await logAuditEvent({
@@ -104,7 +138,7 @@ export async function addMember(
       userName: addedByName,
       action: "member_added",
       resourceType: "member",
-      resourceId: memberRef.id,
+      resourceId: memberId,
       details: {
         name: memberData.name,
         email: memberData.email,
@@ -112,7 +146,7 @@ export async function addMember(
       },
     });
 
-    return memberRef.id;
+    return memberId;
   } catch (error: any) {
     throw new Error(error.message || "Failed to add member");
   }

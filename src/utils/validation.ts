@@ -10,25 +10,13 @@ export function validateEmail(email: string): boolean {
 
 /**
  * Validates password strength
- * Requirements: min 8 chars, uppercase, lowercase, number, special char
+ * Requirements: minimum 6 characters only
  */
 export function validatePassword(password: string): { valid: boolean; message: string } {
-  if (password.length < 8) {
-    return { valid: false, message: "Password must be at least 8 characters" };
+  if (password.length < 6) {
+    return { valid: false, message: "Password must be at least 6 characters" };
   }
-  if (!/[A-Z]/.test(password)) {
-    return { valid: false, message: "Password must contain an uppercase letter" };
-  }
-  if (!/[a-z]/.test(password)) {
-    return { valid: false, message: "Password must contain a lowercase letter" };
-  }
-  if (!/[0-9]/.test(password)) {
-    return { valid: false, message: "Password must contain a number" };
-  }
-  if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) {
-    return { valid: false, message: "Password must contain a special character" };
-  }
-  return { valid: true, message: "Password is strong" };
+  return { valid: true, message: "Password is valid" };
 }
 
 /**

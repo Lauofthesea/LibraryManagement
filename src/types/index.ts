@@ -10,6 +10,9 @@ export interface User {
   createdAt: Date;
   lastLogin: Date;
   mfaEnabled: boolean;
+  phone?: string;
+  photoURL?: string;
+  signInMethod?: "password" | "google.com";
 }
 
 export interface Book {
@@ -22,6 +25,8 @@ export interface Book {
   available: number;
   dewey: string;
   isbn?: string;
+  cover?: string;
+  synopsis?: string;
   addedBy: string;
   addedAt: Date;
   updatedAt: Date;
@@ -69,4 +74,30 @@ export interface SessionInfo {
   lastActivity: number;
   loginTime: number;
   expiresAt: number;
+}
+
+export interface BorrowRequest {
+  id: string;
+  memberId: string;
+  memberName: string;
+  bookId: string;
+  bookTitle: string;
+  requestedAt: Date;
+  status: "pending" | "accepted" | "rejected" | "fulfilled" | "cancelled";
+  pickupBy?: string;
+  rejectionReason?: string;
+}
+
+export interface Reservation {
+  id: string;
+  memberId: string;
+  memberName: string;
+  bookId: string;
+  bookTitle: string;
+  reservedAt: Date;
+  status: "waiting" | "ready" | "claimed" | "cancelled" | "expired" | "pending" | "rejected";
+  queuePosition: number;
+  claimBy?: Date;
+  notifiedAt?: Date;
+  rejectionReason?: string;
 }

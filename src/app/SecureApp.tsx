@@ -5,27 +5,56 @@ import { User } from "../types";
 import { getCurrentUserProfile, signOutUser, onUserActivity } from "../services/authService";
 import { LoginForm } from "../components/auth/LoginForm";
 import App from "./App";
+import SignupPage from "../pages/SignupPage";
+import ForgotPasswordPage from "../pages/ForgotPasswordPage";
+import SetupAccountPage from "../pages/SetupAccountPage";
+import InitializeCountersPage from "../pages/InitializeCountersPage";
 import { Clock } from "lucide-react";
 
 export default function SecureApp() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [sessionExpired, setSessionExpired] = useState(false);
+  // Track if OTP is verified - persist across refreshes
+  const [otpVerified, setOtpVerified] = useState(() => {
+    return sessionStorage.getItem('otpVerified') === 'true';
+  });
+
+  // Check for special routes first (before auth check)
+  if (window.location.pathname === '/signup') {
+    return <SignupPage />;
+  }
+  
+  if (window.location.pathname === '/forgot-password') {
+    return <ForgotPasswordPage />;
+  }
+  
+  if (window.location.pathname === '/setup-account') {
+    return <SetupAccountPage />;
+  }
+  
+  if (window.location.pathname === '/initialize-counters') {
+    return <InitializeCountersPage />;
+  }
 
   // Check authentication state
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser) {
+      if (firebaseUser && otpVerified) {
+        // Only set user if OTP has been verified
         const profile = await getCurrentUserProfile();
         setUser(profile);
-      } else {
+      } else if (!firebaseUser) {
+        // User signed out
         setUser(null);
+        setOtpVerified(false);
       }
+      // If firebaseUser exists but otpVerified is false, stay on LoginForm
       setLoading(false);
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [otpVerified]);
 
   // Track user activity for session timeout
   useEffect(() => {
@@ -50,13 +79,19 @@ export default function SecureApp() {
   };
 
   const handleLoginSuccess = (loggedInUser: User) => {
+    console.log("🎉 SecureApp: handleLoginSuccess called with user:", loggedInUser.email);
+    setOtpVerified(true); // Mark OTP as verified
+    sessionStorage.setItem('otpVerified', 'true'); // Persist to session storage
     setUser(loggedInUser);
     setSessionExpired(false);
+    console.log("🎉 SecureApp: User state updated, should show App now");
   };
 
   const handleLogout = async () => {
     try {
       await signOutUser();
+      sessionStorage.removeItem('otpVerified'); // Clear OTP verified flag
+      setOtpVerified(false);
       setUser(null);
     } catch (error) {
       console.error("Logout failed:", error);
