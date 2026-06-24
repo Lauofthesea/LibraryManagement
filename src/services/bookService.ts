@@ -10,6 +10,7 @@ import {
   query,
   where,
   serverTimestamp,
+  setDoc,
 } from "firebase/firestore";
 import { db } from "../firebase/config";
 import { Book } from "../types";
@@ -21,6 +22,7 @@ import {
   validatePositiveInteger,
   sanitizeInput,
 } from "../utils/validation";
+import { getNextId } from "./counterService";
 
 /**
  * Add a new book to the catalog
@@ -61,6 +63,9 @@ export async function addBook(
   }
 
   try {
+    // Generate new ID
+    const bookId = await getNextId("books");
+    
     // Sanitize inputs and prepare book data
     const sanitizedBook: any = {
       title: sanitizeInput(bookData.title.trim()),
@@ -80,7 +85,18 @@ export async function addBook(
       sanitizedBook.isbn = sanitizeInput(bookData.isbn.trim());
     }
 
-    const docRef = await addDoc(collection(db, "books"), sanitizedBook);
+    // Add cover URL if provided
+    if ((bookData as any).cover) {
+      sanitizedBook.cover = (bookData as any).cover;
+    }
+
+    // Add synopsis if provided
+    if ((bookData as any).synopsis) {
+      sanitizedBook.synopsis = sanitizeInput((bookData as any).synopsis.trim());
+    }
+
+    // Use setDoc with generated ID instead of addDoc
+    await setDoc(doc(db, "books", bookId), sanitizedBook);
 
     // Log audit event
     await logAuditEvent({
@@ -88,11 +104,11 @@ export async function addBook(
       userName,
       action: "book_added",
       resourceType: "book",
-      resourceId: docRef.id,
+      resourceId: bookId,
       details: { title: bookData.title, author: bookData.author },
     });
 
-    return docRef.id;
+    return bookId;
   } catch (error: any) {
     throw new Error(error.message || "Failed to add book");
   }
@@ -168,23 +184,46 @@ export async function updateBook(
     if (updates.author !== undefined) sanitizedUpdates.author = sanitizeInput(updates.author.trim());
     if (updates.genre !== undefined) sanitizedUpdates.genre = sanitizeInput(updates.genre.trim());
     if (updates.dewey !== undefined) sanitizedUpdates.dewey = sanitizeInput(updates.dewey.trim());
-    if (updates.isbn !== undefined) sanitizedUpdates.isbn = sanitizeInput(updates.isbn.trim());
+    if (updates.isbn !== undefined && updates.isbn !== null) sanitizedUpdates.isbn = sanitizeInput(updates.isbn.trim());
     if (updates.year !== undefined) sanitizedUpdates.year = updates.year;
     if (updates.copies !== undefined) sanitizedUpdates.copies = updates.copies;
     if (updates.available !== undefined) sanitizedUpdates.available = updates.available;
 
+    // Handle cover URL
+    if ((updates as any).cover !== undefined) {
+      const coverValue = (updates as any).cover;
+      console.log("🖼️ Updating cover:", coverValue ? (coverValue.substring(0, 50) + "...") : "EMPTY");
+      sanitizedUpdates.cover = coverValue;
+    }
+
+    // Handle synopsis
+    if ((updates as any).synopsis !== undefined) {
+      sanitizedUpdates.synopsis = (updates as any).synopsis ? sanitizeInput((updates as any).synopsis.trim()) : '';
+    }
+
     sanitizedUpdates.updatedAt = serverTimestamp();
+    
+    console.log("💾 About to update Firestore with:", Object.keys(sanitizedUpdates));
 
     await updateDoc(bookRef, sanitizedUpdates);
+    
+    console.log("✅ Firestore update complete");
 
-    // Log audit event
+    // Log audit event (filter out undefined values from the logged updates)
+    const auditUpdates: any = {};
+    Object.keys(updates).forEach(key => {
+      if ((updates as any)[key] !== undefined) {
+        auditUpdates[key] = (updates as any)[key];
+      }
+    });
+
     await logAuditEvent({
       userId,
       userName,
       action: "book_updated",
       resourceType: "book",
       resourceId: bookId,
-      details: { updates, title: currentBook.title },
+      details: { updates: auditUpdates, title: currentBook.title },
     });
   } catch (error: any) {
     throw new Error(error.message || "Failed to update book");
@@ -272,7 +311,7 @@ export async function getAllBooks(): Promise<Book[]> {
         addedAt: data.addedAt?.toDate() || new Date(),
         updatedAt: data.updatedAt?.toDate() || new Date(),
       } as Book;
-      console.log(`Book ${book.title}: copies=${book.copies}, available=${book.available}`);
+      console.log(`Book ${book.title}: copies=${book.copies}, available=${book.available}, cover=${book.cover ? book.cover.substring(0, 30) + "..." : "NONE"}`);
       return book;
     });
     

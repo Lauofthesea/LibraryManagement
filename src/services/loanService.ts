@@ -10,10 +10,12 @@ import {
   where,
   serverTimestamp,
   increment,
+  setDoc,
 } from "firebase/firestore";
 import { db } from "../firebase/config";
 import { Loan } from "../types";
 import { logAuditEvent } from "./auditService";
+import { getNextId } from "./counterService";
 
 const LOAN_DURATION_DAYS = 14; // 2 weeks
 
@@ -65,6 +67,9 @@ export async function issueLoan(
       throw new Error("Member has overdue loans. Cannot issue new loan.");
     }
 
+    // Generate new loan ID
+    const loanId = await getNextId("loans");
+    
     // Create loan
     const dueDate = new Date();
     dueDate.setDate(dueDate.getDate() + LOAN_DURATION_DAYS);
@@ -80,7 +85,9 @@ export async function issueLoan(
       issuedBy,
     };
 
-    const loanRef = await addDoc(collection(db, "loans"), loanData);
+    // Use setDoc with generated ID
+    const loanRef = doc(db, "loans", loanId);
+    await setDoc(loanRef, loanData);
 
     // Update book availability
     await updateDoc(bookRef, {
@@ -100,7 +107,7 @@ export async function issueLoan(
       userName: issuedByName,
       action: "loan_issued",
       resourceType: "loan",
-      resourceId: loanRef.id,
+      resourceId: loanId,
       details: {
         memberId,
         memberName,
