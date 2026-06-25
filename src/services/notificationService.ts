@@ -17,7 +17,7 @@ import { db } from "../firebase/config";
 export interface AppNotification {
   id: string;
   to: string; // memberId or "librarian"
-  type: "request_accepted" | "request_rejected" | "reservation_ready" | "queue_update" | "loan_overdue" | "reservation_expired" | "new_request";
+  type: "request_accepted" | "request_rejected" | "reservation_ready" | "reservation_approved" | "queue_update" | "loan_overdue" | "reservation_expired" | "new_request" | "return_requested";
   message: string;
   createdAt: Date;
   read: boolean;

@@ -85,3 +85,33 @@ export function toDateString(date: Date): string {
   const day = date.getDate().toString().padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
+
+/**
+ * Convert Date to ISO string with time (for storing in database)
+ * Ensures business hours (9AM-4PM) for new entries created during business hours
+ */
+export function toDateTimeString(date: Date, enforceBusinessHours: boolean = false): string {
+  if (enforceBusinessHours) {
+    const hours = date.getHours();
+    // If outside business hours (9AM-4PM), default to 9AM
+    if (hours < 9 || hours >= 16) {
+      date.setHours(9, 0, 0, 0);
+    }
+  }
+  return date.toISOString();
+}
+
+/**
+ * Get current date/time as ISO string, defaulting to 9AM if called outside business hours
+ */
+export function todayWithTime(): string {
+  const now = new Date();
+  const hours = now.getHours();
+  
+  // If outside business hours (before 9AM or after 4PM), default to 9AM
+  if (hours < 9 || hours >= 16) {
+    now.setHours(9, 0, 0, 0);
+  }
+  
+  return now.toISOString();
+}

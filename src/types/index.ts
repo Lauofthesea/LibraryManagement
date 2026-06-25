@@ -41,6 +41,8 @@ export interface Loan {
   issuedAt: Date;
   dueDate: Date;
   returnedAt?: Date;
+  returnRequested?: boolean;
+  returnRequestedAt?: Date;
   status: "active" | "overdue" | "returned";
   issuedBy: string;
   returnedBy?: string;
@@ -55,6 +57,7 @@ export interface Member {
   totalLoans: number;
   activeLoans: number;
   status: "active" | "overdue" | "suspended";
+  photoURL?: string;
 }
 
 export interface AuditLog {

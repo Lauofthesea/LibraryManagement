@@ -229,7 +229,7 @@ export async function completeSignInWithOTP(
 export async function signUp(
   email: string,
   password: string,
-  displayName: string,
+  displayName = "",
   role: UserRole = "student"
 ): Promise<User> {
   // Validate inputs
@@ -242,8 +242,12 @@ export async function signUp(
     throw new Error(passwordValidation.message);
   }
 
-  if (!displayName.trim()) {
+  if (role !== "librarian" && !displayName.trim()) {
     throw new Error("Display name is required");
+  }
+
+  if (!displayName.trim()) {
+    displayName = email.split("@")[0] || email;
   }
 
   try {
@@ -258,11 +262,13 @@ export async function signUp(
       role,
       createdAt: new Date(),
       lastLogin: new Date(),
-      mfaEnabled: false,
+      mfaEnabled: true,
     };
 
     await setDoc(doc(db, "users", firebaseUser.uid), {
       ...userData,
+      firebaseUid: firebaseUser.uid,
+      signInMethod: "password",
       createdAt: serverTimestamp(),
       lastLogin: serverTimestamp(),
     });

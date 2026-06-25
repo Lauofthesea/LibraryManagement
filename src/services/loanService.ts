@@ -11,6 +11,7 @@ import {
   serverTimestamp,
   increment,
   setDoc,
+  deleteField,
 } from "firebase/firestore";
 import { db } from "../firebase/config";
 import { Loan } from "../types";
@@ -124,6 +125,79 @@ export async function issueLoan(
 }
 
 /**
+ * Request a loan return from a member
+ */
+export async function requestLoanReturn(
+  loanId: string,
+  requestedBy: string,
+  requestedByName: string
+): Promise<void> {
+  try {
+    const loanRef = doc(db, "loans", loanId);
+    const loanSnap = await getDoc(loanRef);
+
+    if (!loanSnap.exists()) {
+      throw new Error("Loan not found");
+    }
+
+    const loanData = loanSnap.data();
+
+    if (loanData.status === "returned") {
+      throw new Error("Loan already returned");
+    }
+
+    if (loanData.returnRequested) {
+      return;
+    }
+
+    await updateDoc(loanRef, {
+      returnRequested: true,
+      returnRequestedAt: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+      userId: requestedBy,
+      userName: requestedByName,
+      action: "return_requested",
+      resourceType: "loan",
+      resourceId: loanId,
+      details: {
+        memberId: loanData.memberId,
+        memberName: loanData.memberName,
+        bookId: loanData.bookId,
+        bookTitle: loanData.bookTitle,
+      },
+    });
+  } catch (error: any) {
+    throw new Error(error.message || "Failed to request loan return");
+  }
+}
+
+/**
+ * Update loan status
+ */
+export async function updateLoanStatus(
+  loanId: string,
+  status: Loan["status"]
+): Promise<void> {
+  try {
+    const loanRef = doc(db, "loans", loanId);
+    const loanSnap = await getDoc(loanRef);
+
+    if (!loanSnap.exists()) {
+      throw new Error("Loan not found");
+    }
+
+    await updateDoc(loanRef, {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error: any) {
+    throw new Error(error.message || "Failed to update loan status");
+  }
+}
+
+/**
  * Return a loan
  */
 export async function returnLoan(
@@ -150,6 +224,8 @@ export async function returnLoan(
       status: "returned",
       returnedAt: serverTimestamp(),
       returnedBy,
+      returnRequested: false,
+      returnRequestedAt: deleteField(),
     });
 
     // Update book availability
@@ -204,6 +280,8 @@ export async function getAllLoans(): Promise<Loan[]> {
         issuedAt: data.issuedAt?.toDate() || new Date(),
         dueDate: dueDate,
         returnedAt: data.returnedAt?.toDate(),
+        returnRequested: data.returnRequested || false,
+        returnRequestedAt: data.returnRequestedAt?.toDate(),
         status: isOverdue ? "overdue" : data.status,
       } as Loan;
     });

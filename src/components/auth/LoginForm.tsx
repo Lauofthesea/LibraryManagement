@@ -359,9 +359,14 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
         </button>
 
         {/* Sign up link */}
-        <p className="text-center text-sm text-muted-foreground mt-6">
-          Don't have an account? <button onClick={() => window.location.href = '/signup'} className="text-foreground font-semibold hover:text-primary transition-colors">Sign up</button>
-        </p>
+        <div className="space-y-2 text-center text-sm text-muted-foreground mt-6">
+          <p>
+            Don't have an account? <button onClick={() => window.location.href = '/signup'} className="text-foreground font-semibold hover:text-primary transition-colors">Sign up</button>
+          </p>
+          <p>
+            Need a librarian account? <button onClick={() => window.location.href = '/librarian-signup'} className="text-foreground font-semibold hover:text-primary transition-colors">Create one</button>
+          </p>
+        </div>
       </div>
     </div>
   );

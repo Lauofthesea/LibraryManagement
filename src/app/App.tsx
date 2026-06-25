@@ -17,7 +17,7 @@ import { changePassword, getCurrentUserProfile } from "../services/authService";
 import { signInWithGoogle } from "../services/googleAuthService";
 import { sendOTPToEmail, verifyOTP, resendOTP } from "../services/otpService";
 import { getAllBooks, addBook as addBookToFirebase, updateBook as updateBookInFirebase, deleteBook as deleteBookFromFirebase } from "../services/bookService";
-import { getAllLoans, issueLoan as issueLoanToFirebase, returnLoan as returnLoanInFirebase, getMemberLoans } from "../services/loanService";
+import { getAllLoans, issueLoan as issueLoanToFirebase, returnLoan as returnLoanInFirebase, requestLoanReturn, updateLoanStatus, getMemberLoans } from "../services/loanService";
 import { getAllMembers, addMember as addMemberToFirebase, deleteMember as deleteMemberFromFirebase, suspendMember as suspendMemberInFirebase, reinstateMember as reinstateMemberInFirebase } from "../services/memberService";
 import {
   getAllBorrowRequests,
@@ -33,7 +33,7 @@ import {
 import { getUserNotifications, getLibrarianNotifications, createNotification, markAllNotificationsAsRead, markNotificationAsRead } from "../services/notificationService";
 import { uploadBookCover, uploadAvatar, deleteImage } from "../services/storageService";
 import type { Book as FirebaseBook, Loan as FirebaseLoan, Member as FirebaseMember, User, BorrowRequest as FirebaseBorrowRequest, Reservation as FirebaseReservation } from "../types";
-import { formatDate, toDateString, parseDate } from "../utils/dateFormat";
+import { formatDate, formatDateTime, toDateString, parseDate, todayWithTime } from "../utils/dateFormat";
 interface AppProps {
   currentUser: User;
 }
@@ -62,8 +62,9 @@ function firebaseLoanToUI(loan: FirebaseLoan): Loan {
     book: loan.bookTitle,
     bookId: loan.bookId,
     due: toDateString(loan.dueDate),
-    issued: toDateString(loan.issuedAt),
+    issued: loan.issuedAt.toISOString(), // Keep full timestamp with time
     status: loan.status as LoanStatus,
+    returnRequested: loan.returnRequested || false,
   };
 }
 
@@ -72,10 +73,9 @@ function firebaseMemberToUI(member: FirebaseMember): Member {
   let joinedDateStr = "Unknown";
   try {
     if (member.joined) {
-      joinedDateStr = toDateString(member.joined);
+      joinedDateStr = member.joined.toISOString(); // Keep full timestamp with time
     }
   } catch (e) {
-    console.warn(`Failed to parse joined date for member ${member.id}:`, member.joined);
   }
   
   return {
@@ -153,10 +153,12 @@ interface Book {
 interface Loan {
   id: string; member: string; memberId: string; book: string; bookId: string;
   due: string; issued: string; status: LoanStatus;
+  returnRequested?: boolean; returnRequestedAt?: string;
 }
 interface Member {
   id: string; name: string; email: string; phone?: string; joined: string;
   loans: number; active: number; status: MemberStatus;
+  photoURL?: string;
 }
 interface BorrowRequest {
   id: string;
@@ -523,9 +525,7 @@ function SettingsModal({ onClose, darkMode, setDarkMode, currentName, onSaveName
 
       // Upload avatar if file was selected
       if (avatarFile) {
-        console.log("📤 Uploading avatar file...");
         const uploadedUrl = await uploadAvatar(avatarFile, userProfile.uid);
-        console.log("✅ Avatar URL received:", uploadedUrl.substring(0, 50) + "...");
         updates.photoURL = uploadedUrl || "";
         hasChanges = true;
       } else if (avatarUrl && avatarUrl !== currentPhotoURL) {
@@ -536,9 +536,7 @@ function SettingsModal({ onClose, darkMode, setDarkMode, currentName, onSaveName
 
       // Update Firestore using the correct document ID
       if (hasChanges) {
-        console.log("💾 Saving user profile with updates:", Object.keys(updates));
         await updateDoc(doc(db, "users", userProfile.uid), updates);
-        console.log("✅ User profile update complete");
       }
 
       setProfileSaved(true);
@@ -753,8 +751,8 @@ function SettingsModal({ onClose, darkMode, setDarkMode, currentName, onSaveName
 }
 
 // ── Book Detail Modal ─────────────────────────────────────────
-function BookDetailModal({ book, memberId, memberName, borrowRequests, reservations, loans, onClose, onRequestBorrow, onReserve, onCancelRequest, onCancelReservation }: {
-  book: Book; memberId: string; memberName: string;
+function BookDetailModal({ book, memberId, borrowRequests, reservations, loans, onClose, onRequestBorrow, onReserve, onCancelRequest, onCancelReservation }: {
+  book: Book; memberId: string;
   borrowRequests: BorrowRequest[]; reservations: Reservation[]; loans: Loan[];
   onClose: () => void;
   onRequestBorrow: (bookId: string) => void;
@@ -799,12 +797,12 @@ function BookDetailModal({ book, memberId, memberName, borrowRequests, reservati
             <p className="text-xs text-muted-foreground mt-2">{queueForBook.length} person{queueForBook.length > 1 ? "s" : ""} in queue</p>
           )}
         </div>
-        {book.synopsis && (
-          <div>
-            <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground mb-2">Synopsis</p>
-            <p className="text-sm text-foreground leading-relaxed">{book.synopsis}</p>
-          </div>
-        )}
+        <div>
+          <p className="text-xs font-mono uppercase tracking-wider text-muted-foreground mb-2">About this book</p>
+          <p className={`text-sm leading-relaxed ${book.synopsis ? "text-foreground" : "text-muted-foreground"}`}>
+            {book.synopsis || "No description available for this title."}
+          </p>
+        </div>
         <div className="flex gap-3 pt-1 border-t border-border">
           {myActiveLoan ? (
             <div className="flex-1 flex flex-col gap-2">
@@ -1120,6 +1118,7 @@ function EditBookModal({ book, onClose, onSave, currentUser }: {
     available: book.available.toString(),
     dewey: book.dewey,
     cover: book.cover || "",
+    synopsis: book.synopsis || "",
   });
   
   // Use a clean initial preview (skip blob URLs from database)
@@ -1138,8 +1137,6 @@ function EditBookModal({ book, onClose, onSave, currentUser }: {
   
   // Log the initial book cover for debugging
   useEffect(() => {
-    console.log("📖 Editing book:", book.title);
-    console.log("📷 Current cover in DB:", book.cover ? book.cover.substring(0, 50) + "..." : "NONE");
   }, []);
   
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
@@ -1174,12 +1171,9 @@ function EditBookModal({ book, onClose, onSave, currentUser }: {
         if (book.cover) {
           await deleteImage(book.cover);
         }
-        console.log("📤 Uploading cover file...");
         coverUrl = await uploadBookCover(coverFile, book.id);
-        console.log("✅ Cover URL received:", coverUrl.substring(0, 50) + "...");
       }
       
-      console.log("💾 Saving book with cover:", coverUrl ? "YES" : "NO");
       
       await updateBookInFirebase(
         book.id,
@@ -1193,6 +1187,7 @@ function EditBookModal({ book, onClose, onSave, currentUser }: {
           dewey: form.dewey,
           isbn: undefined,
           cover: coverUrl || "",  // Use empty string instead of undefined so it updates
+          synopsis: form.synopsis || undefined,
         } as any,
         currentUser.uid,
         currentUser.displayName
@@ -1244,6 +1239,9 @@ function EditBookModal({ book, onClose, onSave, currentUser }: {
           <Field label="Genre"><select className={inputCls} value={form.genre} onChange={set("genre")} disabled={submitting}>{GENRES.map(g => <option key={g}>{g}</option>)}</select></Field>
           <Field label="Year"><input className={inputCls} placeholder="e.g. 1984" value={form.year} onChange={set("year")} type="number" disabled={submitting} /></Field>
         </div>
+        <Field label="Synopsis">
+          <textarea className={`${inputCls} resize-none`} placeholder="Brief description of the book..." value={form.synopsis} onChange={set("synopsis")} rows={4} disabled={submitting} />
+        </Field>
         <div className="grid grid-cols-2 gap-4">
           <Field label="Total Copies"><input className={inputCls} placeholder="1" value={form.copies} onChange={set("copies")} type="number" min="1" required disabled={submitting} /></Field>
           <Field label="Available"><input className={inputCls} placeholder="0" value={form.available} onChange={set("available")} type="number" min="0" required disabled={submitting} /></Field>
@@ -1344,12 +1342,12 @@ function IssueLoanModal({ books, members, onClose, onAdd }: {
   };
 
   return (
-    <Modal title="Issue Loan" onClose={onClose}>
+    <Modal title="Issue Borrow" onClose={onClose}>
       <form onSubmit={submit} className="flex flex-col gap-4">
         <Field label="Member">
           <select className={inputCls} value={memberId} onChange={e => setMemberId(e.target.value)} required disabled={submitting}>
             <option value="">Select member…</option>
-            {members.filter(m => m.status !== "suspended").map(m => <option key={m.id} value={m.id}>{m.name} ({m.id})</option>)}
+            {members.filter(m => m.status !== "suspended").map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
           </select>
         </Field>
         <Field label="Book">
@@ -1370,7 +1368,7 @@ function IssueLoanModal({ books, members, onClose, onAdd }: {
         <div className="flex gap-3 pt-2">
           <button type="button" onClick={onClose} disabled={submitting} className="flex-1 px-4 py-2 rounded border border-border text-sm hover:bg-secondary transition-colors disabled:opacity-50">Cancel</button>
           <button type="submit" disabled={submitting} className="flex-1 px-4 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity font-medium disabled:opacity-50">
-            {submitting ? "Issuing…" : "Issue Loan"}
+            {submitting ? "Issuing…" : "Issue Borrow"}
           </button>
         </div>
       </form>
@@ -1423,6 +1421,190 @@ function AcceptRequestModal({ request, onClose, onAccept }: {
           <button onClick={handleAccept} disabled={submitting}
             className="flex-1 px-4 py-2 rounded bg-emerald-600 text-white text-sm hover:opacity-90 transition-opacity font-medium disabled:opacity-50">
             {submitting ? "Accepting…" : "Accept & Notify"}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// Confirmation modal for admin receiving a returned book
+function AdminConfirmReturnModal({ loan, onClose, onConfirm }: {
+  loan: Loan;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const days = daysUntil(loan.due);
+  const isOverdue = loan.status === "overdue";
+  const isEarly = days > 0;
+
+  return (
+    <Modal title="Confirm Book Received" onClose={onClose}>
+      <div className="flex flex-col gap-4">
+        <div className="bg-secondary/50 p-4 rounded-lg">
+          <p className="text-sm font-medium text-foreground mb-2">Return Details:</p>
+          <p className="text-sm text-foreground font-semibold">{loan.book}</p>
+          <p className="text-xs text-muted-foreground mt-1">Member: {loan.member}</p>
+          <p className="text-xs text-muted-foreground">Loan ID: {loan.id}</p>
+          <p className="text-xs text-muted-foreground">Due Date: {formatDate(parseDate(loan.due))}</p>
+        </div>
+
+        {isEarly && (
+          <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-lg">
+            <p className="text-xs text-emerald-700">
+              <span className="font-semibold">Early Return:</span> The member returned this book {days} day{days !== 1 ? 's' : ''} before the due date.
+            </p>
+          </div>
+        )}
+
+        {isOverdue && (
+          <div className="bg-red-50 border border-red-200 p-3 rounded-lg">
+            <p className="text-xs text-red-600">
+              <span className="font-semibold">Overdue Return:</span> This book was due {Math.abs(days)} day{Math.abs(days) !== 1 ? 's' : ''} ago.
+            </p>
+          </div>
+        )}
+
+        <div className="bg-blue-50 border border-blue-200 p-3 rounded-lg">
+          <p className="text-xs text-blue-700">
+            The member has requested to return this book. Please confirm you have physically received the book before proceeding.
+          </p>
+        </div>
+
+        <div className="flex gap-2 mt-2">
+          <button
+            onClick={onClose}
+            className="flex-1 px-4 py-2 rounded bg-card border border-border text-foreground text-sm hover:bg-secondary transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+            className="flex-1 px-4 py-2 rounded bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 transition-colors"
+          >
+            Confirm Received
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// Confirmation modal for marking loan as overdue
+function MarkOverdueModal({ loan, onClose, onConfirm }: {
+  loan: Loan;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const days = daysUntil(loan.due);
+  const isNotYetOverdue = days >= 0;
+
+  return (
+    <Modal title="Mark Borrow as Overdue" onClose={onClose}>
+      <div className="flex flex-col gap-4">
+        <div className="bg-secondary/50 p-4 rounded-lg">
+          <p className="text-sm font-medium text-foreground mb-2">Borrow Details:</p>
+          <p className="text-sm text-foreground font-semibold">{loan.book}</p>
+          <p className="text-xs text-muted-foreground mt-1">Member: {loan.member}</p>
+          <p className="text-xs text-muted-foreground">Borrow ID: {loan.id}</p>
+          <p className="text-xs text-muted-foreground">Due Date: {formatDate(parseDate(loan.due))}</p>
+        </div>
+
+        {isNotYetOverdue && (
+          <div className="bg-amber-50 border border-amber-200 p-3 rounded-lg">
+            <p className="text-xs text-amber-700">
+              <span className="font-semibold">Not Yet Overdue:</span> This borrow still has {days} day{days !== 1 ? 's' : ''} remaining before the due date.
+            </p>
+          </div>
+        )}
+
+        <div className="bg-red-50 border border-red-200 p-3 rounded-lg">
+          <p className="text-xs text-red-600">
+            Marking this borrow as overdue will notify the member and update their status. This action can be reversed if needed.
+          </p>
+        </div>
+
+        <div className="flex gap-2 mt-2">
+          <button
+            onClick={onClose}
+            className="flex-1 px-4 py-2 rounded bg-card border border-border text-foreground text-sm hover:bg-secondary transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+            className="flex-1 px-4 py-2 rounded bg-amber-600 text-white text-sm font-medium hover:bg-amber-700 transition-colors"
+          >
+            Mark as Overdue
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// Confirmation modal for returning a book (member-side)
+function ReturnLoanConfirmModal({ loan, onClose, onConfirm }: {
+  loan: Loan;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const days = daysUntil(loan.due);
+  const isOverdue = loan.status === "overdue";
+  const isEarly = days > 0;
+
+  return (
+    <Modal title="Request Book Return" onClose={onClose}>
+      <div className="flex flex-col gap-4">
+        <div className="bg-secondary/50 p-4 rounded-lg">
+          <p className="text-sm font-medium text-foreground mb-2">Book Details:</p>
+          <p className="text-sm text-foreground font-semibold">{loan.book}</p>
+          <p className="text-xs text-muted-foreground mt-1">Due: {formatDate(parseDate(loan.due))}</p>
+        </div>
+
+        {isEarly && (
+          <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-lg">
+            <p className="text-xs text-emerald-700">
+              <span className="font-semibold">Early Return:</span> You're returning this book {days} day{days !== 1 ? 's' : ''} early.
+            </p>
+          </div>
+        )}
+
+        {isOverdue && (
+          <div className="bg-red-50 border border-red-200 p-3 rounded-lg">
+            <p className="text-xs text-red-600">
+              <span className="font-semibold">Overdue:</span> This book was due {Math.abs(days)} day{Math.abs(days) !== 1 ? 's' : ''} ago.
+            </p>
+          </div>
+        )}
+
+        <div className="bg-blue-50 border border-blue-200 p-3 rounded-lg">
+          <p className="text-xs text-blue-700">
+            This will send a return request to the librarian. Please return the physical book to the library.
+          </p>
+        </div>
+
+        <div className="flex gap-2 mt-2">
+          <button
+            onClick={onClose}
+            className="flex-1 px-4 py-2 rounded bg-card border border-border text-foreground text-sm hover:bg-secondary transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={() => {
+              onConfirm();
+              onClose();
+            }}
+            className="flex-1 px-4 py-2 rounded bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity"
+          >
+            Request Return
           </button>
         </div>
       </div>
@@ -1589,7 +1771,7 @@ function MemberPanel({ member, loans, onClose, onSuspend, onDelete }: {
           <div className="grid grid-cols-1 gap-3 mt-5">
             <div className="flex items-center gap-3 text-sm"><Mail size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground">{member.email}</span></div>
             {member.phone && <div className="flex items-center gap-3 text-sm"><Phone size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground font-mono">{member.phone}</span></div>}
-            <div className="flex items-center gap-3 text-sm"><Calendar size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground">Member since <span className="font-mono">{formatDate(parseDate(member.joined))}</span></span></div>
+            <div className="flex items-center gap-3 text-sm"><Calendar size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground">Member since <span className="font-mono">{formatDateTime(member.joined)}</span></span></div>
             <div className="flex items-center gap-3 text-sm"><BookCopy size={14} className="text-muted-foreground shrink-0" /><span className="text-foreground">{member.loans} total loans · {member.active} currently active</span></div>
           </div>
         </div>
@@ -1716,14 +1898,19 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
   );
 }
 
-function AdminLoansView({ search, loans, books, reservations, onIssueLoan, onReturn }: {
+function AdminLoansView({ search, loans, books, reservations, onIssueLoan, onReturn, onMarkOverdue, onRefresh }: {
   search: string; loans: Loan[]; books: Book[]; reservations: Reservation[];
-  onIssueLoan: () => void; onReturn: (id: string) => void;
+  onIssueLoan: () => void; onReturn: (id: string) => void; onMarkOverdue: (id: string) => void;
+  onRefresh: () => Promise<void>;
 }) {
   const [filter, setFilter] = useState<"all" | "active" | "overdue" | "returned">("all");
+  const [confirmReturn, setConfirmReturn] = useState<Loan | null>(null);
+  const [confirmOverdue, setConfirmOverdue] = useState<Loan | null>(null);
+  const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+  const [refreshing, setRefreshing] = useState(false);
   
   // Apply sorting first
-  const sortedLoans = sortLoans(loans);
+  const sortedLoans = sortOrder === "newest" ? sortLoans(loans) : [...sortLoans(loans)].reverse();
   
   // Then apply search and status filter
   const filtered = sortedLoans.filter(l => {
@@ -1738,58 +1925,115 @@ function AdminLoansView({ search, loans, books, reservations, onIssueLoan, onRet
     returned: loans.filter(l => l.status === "returned").length,
   };
 
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Loans</h2>
+    <>
+      {confirmReturn && (
+        <AdminConfirmReturnModal
+          loan={confirmReturn}
+          onClose={() => setConfirmReturn(null)}
+          onConfirm={() => onReturn(confirmReturn.id)}
+        />
+      )}
+      {confirmOverdue && (
+        <MarkOverdueModal
+          loan={confirmOverdue}
+          onClose={() => setConfirmOverdue(null)}
+          onConfirm={() => onMarkOverdue(confirmOverdue.id)}
+        />
+      )}
+      <div className="flex flex-col gap-6">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div>
+            <h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Borrowed Books</h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button 
+              onClick={handleRefresh}
+              disabled={refreshing}
+              className="flex items-center gap-2 px-3 py-2 rounded bg-secondary text-secondary-foreground text-sm hover:opacity-90 transition-opacity disabled:opacity-50"
+              title="Refresh borrowed books"
+            >
+              <RotateCcw size={14} className={refreshing ? "animate-spin" : ""} /> Refresh
+            </button>
+            <button onClick={onIssueLoan} className="flex items-center gap-2 px-3 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity"><Plus size={14} /> Issue Borrow</button>
+          </div>
         </div>
-        <button onClick={onIssueLoan} className="flex items-center gap-2 px-3 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity"><Plus size={14} /> Issue Loan</button>
+        <div className="flex gap-2 flex-wrap">
+          {(["all", "active", "overdue", "returned"] as const).map(f => (
+            <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 rounded text-xs font-mono uppercase tracking-wide transition-colors ${filter === f ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:bg-secondary"}`}>{f} ({loanCounts[f]})</button>
+          ))}
+          <div className="ml-auto">
+            <select 
+              className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
+              style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
+              value={sortOrder}
+              onChange={e => setSortOrder(e.target.value as typeof sortOrder)}
+            >
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+            </select>
+          </div>
+        </div>
+        <div className="bg-card rounded-lg border border-border overflow-hidden">
+          <table className="w-full text-sm">
+            <thead><tr className="border-b border-border bg-secondary/50">
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Borrow ID</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Member</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden md:table-cell">Book</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Due</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Status</th>
+              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Queue</th>
+              <th className="px-4 py-3"></th>
+            </tr></thead>
+            <tbody>
+              {filtered.map(loan => {
+                const waiters = reservations.filter(r => r.bookId === loan.bookId && r.status === "waiting").length;
+                return (
+                  <tr key={loan.id} className="border-b border-border last:border-0 hover:bg-secondary/30 transition-colors">
+                    <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground">{loan.id}</td>
+                    <td className="px-4 py-3.5"><div className="font-medium text-foreground">{loan.member}</div></td>
+                    <td className="px-4 py-3.5 text-muted-foreground hidden md:table-cell">{loan.book}</td>
+                    <td className="px-4 py-3.5 font-mono text-xs text-foreground hidden lg:table-cell">{formatDate(parseDate(loan.due))}</td>
+                    <td className="px-4 py-3.5"><StatusBadge status={loan.status} /></td>
+                    <td className="px-4 py-3.5 hidden lg:table-cell">
+                      {waiters > 0 && <span className="text-xs font-mono text-amber-700 bg-amber-100 px-2 py-0.5 rounded">{waiters} waiting</span>}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex flex-col gap-2 items-end">
+                        {loan.returnRequested ? (
+                          <button onClick={() => setConfirmReturn(loan)} className="flex items-center gap-1 text-xs text-emerald-700 hover:text-emerald-900 bg-emerald-100 hover:bg-emerald-200 px-3 py-1.5 rounded transition-colors font-medium">
+                            <RotateCcw size={12} /> Confirm Received
+                          </button>
+                        ) : loan.status === "returned" ? (
+                          <span className="text-xs text-muted-foreground">Returned</span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Awaiting return request</span>
+                        )}
+                        {loan.status === "active" && !loan.returnRequested && (
+                          <button onClick={() => setConfirmOverdue(loan)} className="text-xs text-amber-700 hover:text-amber-900 transition-colors">
+                            Mark Overdue
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {filtered.length === 0 && <div className="px-4 py-12 text-center text-muted-foreground text-sm">No borrowed books found.</div>}
+        </div>
       </div>
-      <div className="flex gap-2 flex-wrap">
-        {(["all", "active", "overdue", "returned"] as const).map(f => (
-          <button key={f} onClick={() => setFilter(f)} className={`px-3 py-1.5 rounded text-xs font-mono uppercase tracking-wide transition-colors ${filter === f ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:bg-secondary"}`}>{f} ({loanCounts[f]})</button>
-        ))}
-      </div>
-      <div className="bg-card rounded-lg border border-border overflow-hidden">
-        <table className="w-full text-sm">
-          <thead><tr className="border-b border-border bg-secondary/50">
-            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Loan ID</th>
-            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Member</th>
-            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden md:table-cell">Book</th>
-            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Due</th>
-            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Status</th>
-            <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Queue</th>
-            <th className="px-4 py-3"></th>
-          </tr></thead>
-          <tbody>
-            {filtered.map(loan => {
-              const waiters = reservations.filter(r => r.bookId === loan.bookId && r.status === "waiting").length;
-              return (
-                <tr key={loan.id} className="border-b border-border last:border-0 hover:bg-secondary/30 transition-colors">
-                  <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground">{loan.id}</td>
-                  <td className="px-4 py-3.5"><div className="font-medium text-foreground">{loan.member}</div><div className="text-xs text-muted-foreground font-mono">{loan.memberId}</div></td>
-                  <td className="px-4 py-3.5 text-muted-foreground hidden md:table-cell">{loan.book}</td>
-                  <td className="px-4 py-3.5 font-mono text-xs text-foreground hidden lg:table-cell">{formatDate(parseDate(loan.due))}</td>
-                  <td className="px-4 py-3.5"><StatusBadge status={loan.status} /></td>
-                  <td className="px-4 py-3.5 hidden lg:table-cell">
-                    {waiters > 0 && <span className="text-xs font-mono text-amber-700 bg-amber-100 px-2 py-0.5 rounded">{waiters} waiting</span>}
-                  </td>
-                  <td className="px-4 py-3.5">
-                    {loan.status !== "returned" && (
-                      <button onClick={() => onReturn(loan.id)} className="flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors font-medium">
-                        <RotateCcw size={12} /> Return
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        {filtered.length === 0 && <div className="px-4 py-12 text-center text-muted-foreground text-sm">No loans found.</div>}
-      </div>
-    </div>
+    </>
   );
 }
 
@@ -1844,7 +2088,7 @@ function AdminMembersView({ search, members, loans, onSuspend, onDelete }: {
                   </td>
                   <td className="px-4 py-3.5 text-muted-foreground text-sm hidden md:table-cell">{member.email}</td>
                   <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground hidden lg:table-cell">{member.phone ?? "—"}</td>
-                  <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground hidden lg:table-cell">{formatDate(parseDate(member.joined))}</td>
+                  <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground hidden lg:table-cell">{formatDateTime(member.joined)}</td>
                   <td className="px-4 py-3.5 text-center font-mono text-sm text-foreground">{member.loans}</td>
                   <td className="px-4 py-3.5"><StatusBadge status={member.status} /></td>
                   <td className="px-4 py-3.5" onClick={e => e.stopPropagation()}><MemberRowMenu member={member} onView={() => setSelectedMember(member)} onSuspend={() => onSuspend(member.id)} onDelete={() => setConfirmDelete(member)} /></td>
@@ -1859,7 +2103,7 @@ function AdminMembersView({ search, members, loans, onSuspend, onDelete }: {
   );
 }
 
-function AdminRequestsView({ borrowRequests, reservations, loans, books, onAcceptRequest, onRejectRequest, onMarkClaimed, onCancelReservation, onConfirmBorrowed, onApproveReservation, onRejectReservation }: {
+function AdminRequestsView({ borrowRequests, reservations, loans, books, onAcceptRequest, onRejectRequest, onMarkClaimed, onCancelReservation, onConfirmBorrowed, onApproveReservation, onRejectReservation, onRefresh }: {
   borrowRequests: BorrowRequest[];
   reservations: Reservation[];
   loans: Loan[];
@@ -1871,6 +2115,7 @@ function AdminRequestsView({ borrowRequests, reservations, loans, books, onAccep
   onConfirmBorrowed: (id: string) => void;
   onApproveReservation: (id: string) => void;
   onRejectReservation: (id: string, rejectionReason?: string) => void;
+  onRefresh: () => Promise<void>;
 }) {
   const [acceptTarget, setAcceptTarget] = useState<BorrowRequest | null>(null);
   const [rejectTarget, setRejectTarget] = useState<BorrowRequest | null>(null);
@@ -1878,12 +2123,17 @@ function AdminRequestsView({ borrowRequests, reservations, loans, books, onAccep
   const [reqTab, setReqTab] = useState<"requests" | "reservations">("requests");
   const [requestStatusFilter, setRequestStatusFilter] = useState<"all" | RequestStatus>("all");
   const [reservationStatusFilter, setReservationStatusFilter] = useState<"all" | ReservationStatus>("all");
+  const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+  const [refreshing, setRefreshing] = useState(false);
 
   const pendingRequests = borrowRequests.filter(r => r.status === "pending");
   
-  // Apply sorting
-  const sortedRequests = sortBorrowRequests(borrowRequests);
-  const sortedReservations = sortReservations(reservations);
+  // Apply sorting with order
+  const sortedRequestsBase = sortBorrowRequests(borrowRequests);
+  const sortedReservationsBase = sortReservations(reservations);
+  
+  const sortedRequests = sortOrder === "newest" ? sortedRequestsBase : [...sortedRequestsBase].reverse();
+  const sortedReservations = sortOrder === "newest" ? sortedReservationsBase : [...sortedReservationsBase].reverse();
   
   // Apply filter
   const filteredRequests = requestStatusFilter === "all" 
@@ -1904,6 +2154,15 @@ function AdminRequestsView({ borrowRequests, reservations, loans, books, onAccep
     if (!reservationsByBook[r.bookId]) reservationsByBook[r.bookId] = [];
     reservationsByBook[r.bookId].push(r);
   });
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <>
@@ -1931,6 +2190,14 @@ function AdminRequestsView({ borrowRequests, reservations, loans, books, onAccep
       <div className="flex flex-col gap-6">
         <div className="flex items-center justify-between">
           <h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Requests & Reservations</h2>
+          <button 
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="flex items-center gap-2 px-3 py-2 rounded bg-secondary text-secondary-foreground text-sm hover:opacity-90 transition-opacity disabled:opacity-50"
+            title="Refresh requests"
+          >
+            <RotateCcw size={14} className={refreshing ? "animate-spin" : ""} /> Refresh
+          </button>
         </div>
 
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1944,38 +2211,49 @@ function AdminRequestsView({ borrowRequests, reservations, loans, books, onAccep
               </button>
             ))}
           </div>
-          {reqTab === "requests" && (
+          <div className="flex items-center gap-2">
             <select 
               className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
               style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
-              value={requestStatusFilter}
-              onChange={e => setRequestStatusFilter(e.target.value as typeof requestStatusFilter)}
+              value={sortOrder}
+              onChange={e => setSortOrder(e.target.value as typeof sortOrder)}
             >
-              <option value="all">All</option>
-              <option value="pending">Pending</option>
-              <option value="accepted">Accepted</option>
-              <option value="rejected">Rejected</option>
-              <option value="fulfilled">Fulfilled</option>
-              <option value="cancelled">Cancelled</option>
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
             </select>
-          )}
-          {reqTab === "reservations" && (
-            <select 
-              className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
-              style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
-              value={reservationStatusFilter}
-              onChange={e => setReservationStatusFilter(e.target.value as typeof reservationStatusFilter)}
-            >
-              <option value="all">All</option>
-              <option value="pending">Pending</option>
-              <option value="waiting">Waiting</option>
-              <option value="ready">Ready</option>
-              <option value="rejected">Rejected</option>
-              <option value="claimed">Claimed</option>
-              <option value="expired">Expired</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
-          )}
+            {reqTab === "requests" && (
+              <select 
+                className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
+                style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
+                value={requestStatusFilter}
+                onChange={e => setRequestStatusFilter(e.target.value as typeof requestStatusFilter)}
+              >
+                <option value="all">All</option>
+                <option value="pending">Pending</option>
+                <option value="accepted">Accepted</option>
+                <option value="rejected">Rejected</option>
+                <option value="fulfilled">Fulfilled</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            )}
+            {reqTab === "reservations" && (
+              <select 
+                className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
+                style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
+                value={reservationStatusFilter}
+                onChange={e => setReservationStatusFilter(e.target.value as typeof reservationStatusFilter)}
+              >
+                <option value="all">All</option>
+                <option value="pending">Pending</option>
+                <option value="waiting">Waiting</option>
+                <option value="ready">Ready</option>
+                <option value="rejected">Rejected</option>
+                <option value="claimed">Claimed</option>
+                <option value="expired">Expired</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            )}
+          </div>
         </div>
 
         {reqTab === "requests" && (
@@ -2430,13 +2708,13 @@ function AdminReportsView({ loans, books, members }: { loans: Loan[]; books: Boo
 
 const adminNavItems = [
   { id: "catalog" as View, icon: BookOpen, label: "Catalog" },
-  { id: "loans" as View, icon: BookMarked, label: "Loans" },
+  { id: "loans" as View, icon: BookMarked, label: "Borrowed Books" },
   { id: "members" as View, icon: Users, label: "Members" },
   { id: "requests" as View, icon: Send, label: "Requests" },
   { id: "reports" as View, icon: BarChart2, label: "Reports" },
 ];
 
-function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRequests, reservations, notifications, setBooks, setLoans, setMembers, setBorrowRequests, setReservations, setNotifications, darkMode, setDarkMode, adminName, setAdminName }: {
+function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRequests, reservations, notifications, setBooks, setLoans, setMembers, setBorrowRequests, setReservations, setNotifications, onMarkOverdue, darkMode, setDarkMode, adminName, setAdminName, handleRefresh }: {
   currentUser: User;
   onLogout: () => void;
   books: Book[]; loans: Loan[]; members: Member[];
@@ -2447,10 +2725,12 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
   setBorrowRequests: React.Dispatch<React.SetStateAction<BorrowRequest[]>>;
   setReservations: React.Dispatch<React.SetStateAction<Reservation[]>>;
   setNotifications: React.Dispatch<React.SetStateAction<AppNotification[]>>;
+  onMarkOverdue: (loanId: string) => void;
   darkMode: boolean;
   setDarkMode: (v: boolean) => void;
   adminName: string;
   setAdminName: (v: string) => void;
+  handleRefresh: () => Promise<void>;
 }) {
   const [view, setView] = useState<View>("catalog");
   const [search, setSearch] = useState("");
@@ -2479,7 +2759,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       );
       const booksData = await getAllBooks();
       setBooks(booksData.map(firebaseBookToUI));
-      console.log("✅ Book added successfully");
       return true;
     } catch (error: any) {
       console.error("❌ Failed to add book:", error);
@@ -2500,7 +2779,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       );
       const membersData = await getAllMembers();
       setMembers(membersData.map(firebaseMemberToUI));
-      console.log("✅ Member added successfully");
       return true;
     } catch (error: any) {
       console.error("❌ Failed to add member:", error);
@@ -2521,7 +2799,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       const [loansData, booksData] = await Promise.all([getAllLoans(), getAllBooks()]);
       setLoans(loansData.map(firebaseLoanToUI));
       setBooks(booksData.map(firebaseBookToUI));
-      console.log("✅ Loan issued successfully");
       return true;
     } catch (error: any) {
       console.error("❌ Failed to issue loan:", error);
@@ -2534,17 +2811,15 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
     if (!loan) return;
 
     try {
-      console.log("📤 Returning loan:", id);
       await returnLoanInFirebase(id, currentUser.uid, currentUser.displayName);
 
       const returnDate = todayStr();
       const dueDate = loan.due;
-      setLoans(prev => prev.map(l => l.id === id ? { ...l, status: "returned" } : l));
+      setLoans(prev => prev.map(l => l.id === id ? { ...l, status: "returned", returnRequested: false } : l));
       setBooks(prev => prev.map(b => b.id === loan.bookId ? { ...b, available: b.available + 1 } : b));
 
       const waitingForBook = reservations.filter(r => r.bookId === loan.bookId && r.status === "waiting").sort((a, b) => a.queuePosition - b.queuePosition);
       if (waitingForBook.length === 0) {
-        console.log("✅ Loan returned successfully");
         return;
       }
 
@@ -2577,7 +2852,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
         });
       }
 
-      console.log("✅ Loan returned successfully");
     } catch (error: any) {
       console.error("❌ Failed to return loan:", error);
       alert(error.message || "Failed to return loan");
@@ -2589,12 +2863,10 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
     if (!req) throw new Error("Request not found.");
 
     try {
-      console.log("✅ Accepting request:", id, "pickup by:", pickupBy);
       await updateBorrowRequestStatus(id, "accepted", pickupBy);
       setBorrowRequests(prev => prev.map(r => r.id === id ? { ...r, status: "accepted", pickupBy } : r));
 
       // Save notification to Firebase
-      console.log("📧 Creating acceptance notification for member:", req.memberId);
       const message = `Your request to borrow "${req.bookTitle}" has been approved! Please collect it by ${formatDate(parseDate(pickupBy))}.`;
       const notification = await createNotification(
         req.memberId,
@@ -2602,14 +2874,12 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
         message,
         { bookId: req.bookId, requestId: id }
       );
-      console.log("✅ Notification created:", notification.id);
 
       // Update local state
       setNotifications(prev => {
         const updated = prev.map(n => n.to === "librarian" && n.relatedRequestId === id ? { ...n, read: true } : n);
         return [...updated, firebaseNotificationToUI(notification)];
       });
-      console.log("✅ Request accepted successfully with pickup date");
       return true;
     } catch (error: any) {
       console.error("❌ Failed to accept request:", error);
@@ -2622,7 +2892,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
     if (!req) return;
 
     try {
-      console.log("❌ Rejecting request:", id, "reason:", rejectionReason);
       await updateBorrowRequestStatus(id, "rejected", undefined, rejectionReason);
       setBorrowRequests(prev => prev.map(r => r.id === id ? { ...r, status: "rejected", rejectionReason } : r));
 
@@ -2631,22 +2900,18 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
         : `Your request to borrow "${req.bookTitle}" was not approved at this time. Please visit the library or contact us for more information.`;
 
       // Save notification to Firebase
-      console.log("📧 Creating notification for member:", req.memberId);
       const notification = await createNotification(
         req.memberId,
         "request_rejected",
         message,
         { bookId: req.bookId, requestId: id }
       );
-      console.log("✅ Notification created:", notification.id);
       
       // Update local state
       setNotifications(prev => {
         const updated = [...prev, firebaseNotificationToUI(notification)];
-        console.log("📬 Total notifications in state:", updated.length);
         return updated;
       });
-      console.log("✅ Request rejected successfully");
     } catch (error: any) {
       console.error("❌ Failed to reject request:", error);
       console.error("Error details:", error.code, error.message);
@@ -2659,7 +2924,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
     if (!req) return;
 
     try {
-      console.log("📚 Confirming loan for request:", id);
       await updateBorrowRequestStatus(id, "fulfilled");
       setBorrowRequests(prev => prev.map(r => r.id === id ? { ...r, status: "fulfilled" } : r));
 
@@ -2682,7 +2946,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
         createdAt: todayStr(), read: false, relatedBookId: req.bookId, relatedRequestId: id,
       }]);
 
-      console.log("✅ Loan confirmed successfully");
     } catch (error: any) {
       console.error("❌ Failed to confirm loan:", error);
       alert(error.message || "Failed to confirm loan");
@@ -2708,7 +2971,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       setReservations(reservationsData.map(firebaseReservationToUI));
       setLoans(loansData.map(firebaseLoanToUI));
       setBooks(booksData.map(firebaseBookToUI));
-      console.log("✅ Reservation marked claimed and loan issued");
     } catch (error: any) {
       console.error("❌ Failed to mark reservation claimed:", error);
       alert(error.message || "Failed to mark reservation claimed");
@@ -2720,7 +2982,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       await updateReservationStatus(id, "cancelled");
       const reservationsData = await getAllReservations();
       setReservations(reservationsData.map(firebaseReservationToUI));
-      console.log("✅ Reservation cancelled");
     } catch (error: any) {
       console.error("❌ Failed to cancel reservation:", error);
       alert(error.message || "Failed to cancel reservation");
@@ -2732,14 +2993,12 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
     if (!res) return;
     
     try {
-      console.log("✅ Approving reservation:", id);
       await approveReservation(id, res.bookId);
       
       const reservationsData = await getAllReservations();
       setReservations(reservationsData.map(firebaseReservationToUI));
       
       // Save notification to Firebase
-      console.log("📧 Creating approval notification for member:", res.memberId);
       const message = `Your reservation for "${res.bookTitle}" has been approved! You are now in the waiting queue.`;
       const notification = await createNotification(
         res.memberId,
@@ -2747,12 +3006,10 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
         message,
         { bookId: res.bookId, reservationId: id }
       );
-      console.log("✅ Notification created:", notification.id);
       
       // Update local state
       setNotifications(prev => [...prev, firebaseNotificationToUI(notification)]);
       
-      console.log("✅ Reservation approved successfully");
     } catch (error: any) {
       console.error("❌ Failed to approve reservation:", error);
       alert(error.message || "Failed to approve reservation");
@@ -2764,7 +3021,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
     if (!res) return;
 
     try {
-      console.log("❌ Rejecting reservation:", id, "reason:", rejectionReason);
       await updateReservationStatus(id, "rejected", rejectionReason);
       setReservations(prev => prev.map(r => r.id === id ? { ...r, status: "rejected", rejectionReason } : r));
 
@@ -2783,7 +3039,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       // Update local state
       setNotifications(prev => [...prev, firebaseNotificationToUI(notification)]);
 
-      console.log("✅ Reservation rejected");
     } catch (error: any) {
       console.error("❌ Failed to reject reservation:", error);
       alert(error.message || "Failed to reject reservation");
@@ -2800,7 +3055,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
         await suspendMemberInFirebase(id, currentUser.uid, currentUser.displayName);
       }
       setMembers(prev => prev.map(m => m.id === id ? { ...m, status: m.status === "suspended" ? "active" : "suspended" } : m));
-      console.log("✅ Member status updated");
     } catch (error: any) {
       console.error("❌ Failed to update member status:", error);
       alert(error.message || "Failed to update member status");
@@ -2811,7 +3065,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
     try {
       await deleteMemberFromFirebase(member.id, currentUser.uid, currentUser.displayName);
       setMembers(prev => prev.filter(m => m.id !== member.id));
-      console.log("✅ Member deleted");
       return true;
     } catch (error: any) {
       console.error("❌ Failed to delete member:", error);
@@ -2826,7 +3079,6 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       setBooks(prev => prev.filter(b => b.id !== deletingBook.id));
       setDeletingBook(null);
       setViewingBook(null);
-      console.log("✅ Book deleted successfully");
     } catch (error: any) {
       console.error("❌ Failed to delete book:", error);
       alert(error.message || "Failed to delete book");
@@ -2927,9 +3179,9 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
 
         <main className="flex-1 overflow-y-auto px-6 py-6 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
           {view === "catalog" && <AdminCatalogView search={search} books={books} onAddBook={() => setModal("addBook")} onEditBook={(book) => setEditingBook(book)} onViewBook={(book) => setViewingBook(book)} onDeleteBook={(book) => setDeletingBook(book)} />}
-          {view === "loans" && <AdminLoansView search={search} loans={loans} books={books} reservations={reservations} onIssueLoan={() => setModal("issueLoan")} onReturn={handleReturn} />}
+          {view === "loans" && <AdminLoansView search={search} loans={loans} books={books} reservations={reservations} onIssueLoan={() => setModal("issueLoan")} onReturn={handleReturn} onMarkOverdue={onMarkOverdue} onRefresh={handleRefresh} />}
           {view === "members" && <AdminMembersView search={search} members={members} loans={loans} onSuspend={handleSuspend} onDelete={handleDeleteMember} />}
-          {view === "requests" && <AdminRequestsView borrowRequests={borrowRequests} reservations={reservations} loans={loans} books={books} onAcceptRequest={handleAcceptRequest} onRejectRequest={handleRejectRequest} onMarkClaimed={handleMarkClaimed} onCancelReservation={handleCancelReservation} onConfirmBorrowed={handleConfirmBorrowed} onApproveReservation={handleApproveReservation} onRejectReservation={handleRejectReservation} />}
+          {view === "requests" && <AdminRequestsView borrowRequests={borrowRequests} reservations={reservations} loans={loans} books={books} onAcceptRequest={handleAcceptRequest} onRejectRequest={handleRejectRequest} onMarkClaimed={handleMarkClaimed} onCancelReservation={handleCancelReservation} onConfirmBorrowed={handleConfirmBorrowed} onApproveReservation={handleApproveReservation} onRejectReservation={handleRejectReservation} onRefresh={handleRefresh} />}
           {view === "reports" && <AdminReportsView loans={loans} books={books} members={members} />}
         </main>
       </div>
@@ -2956,7 +3208,6 @@ function MemberNotifBell({ notifications, memberId, onMarkAllRead, onNavigate }:
   const handleOpen = () => {
     setOpen(v => !v);
     if (!open && unread > 0 && onMarkAllRead) {
-      console.log("🔔 Opening notification bell, marking as read for member:", memberId);
       onMarkAllRead();
     }
   };
@@ -2976,7 +3227,6 @@ function MemberNotifBell({ notifications, memberId, onMarkAllRead, onNavigate }:
     }
   };
 
-  console.log("🔔 MemberNotifBell render - memberId:", memberId, "notifications:", myNotifs.length, "unread:", unread);
 
   return (
     <div className="relative" ref={ref}>
@@ -3071,7 +3321,7 @@ function MemberUserMenu({ member, currentUser, onLogout, onOpenSettings, notific
   );
 }
 
-function MemberDashboard({ currentUser, member, loans, books, borrowRequests, reservations, notifications, onLogout, onRequestBorrow, onReserve, onCancelRequest, onCancelReservation, darkMode, setDarkMode, onUpdateName, onMarkNotifRead }: {
+function MemberDashboard({ currentUser, member, loans, books, borrowRequests, reservations, notifications, onLogout, onRequestBorrow, onReserve, onCancelRequest, onCancelReservation, onReturn, darkMode, setDarkMode, onUpdateName, onMarkNotifRead, handleRefresh }: {
   currentUser: User;
   member: Member; loans: Loan[]; books: Book[];
   borrowRequests: BorrowRequest[]; reservations: Reservation[]; notifications: AppNotification[];
@@ -3080,10 +3330,12 @@ function MemberDashboard({ currentUser, member, loans, books, borrowRequests, re
   onReserve: (memberId: string, memberName: string, bookId: string) => void;
   onCancelRequest: (reqId: string) => void;
   onCancelReservation: (resId: string) => void;
+  onReturn: (loanId: string) => void;
   darkMode: boolean;
   setDarkMode: (v: boolean) => void;
   onUpdateName: (name: string) => void;
   onMarkNotifRead: () => void;
+  handleRefresh: () => Promise<void>;
 }) {
   const [view, setMemberView] = useState<MemberView>("home");
   const [search, setSearch] = useState("");
@@ -3142,7 +3394,6 @@ function MemberDashboard({ currentUser, member, loans, books, borrowRequests, re
         <BookDetailModal
           book={selectedBook}
           memberId={member.id}
-          memberName={member.name}
           borrowRequests={myRequests}
           reservations={myReservations}
           loans={loans}
@@ -3231,7 +3482,7 @@ function MemberDashboard({ currentUser, member, loans, books, borrowRequests, re
 
         <main className="flex-1 overflow-y-auto px-6 py-6 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
           {view === "home" && <MemberHome member={member} myActive={myActive} myOverdue={myOverdue} myHistory={myHistory} books={books} myNotifications={myNotifications} myReservations={myReservations} onNavigate={setMemberView} onSelectBook={setSelectedBook} />}
-          {view === "mybooks" && <MemberMyBooks myActive={myActive} myOverdue={myOverdue} books={books} myRequests={myRequests} myReservations={myReservations} onSelectBook={setSelectedBook} onCancelRequest={onCancelRequest} onCancelReservation={onCancelReservation} />}
+          {view === "mybooks" && <MemberMyBooks myActive={myActive} myOverdue={myOverdue} books={books} myRequests={myRequests} myReservations={myReservations} onSelectBook={setSelectedBook} onCancelRequest={onCancelRequest} onCancelReservation={onCancelReservation} onRequestReturn={onReturn} onRefresh={handleRefresh} />}
           {view === "history" && <MemberHistory myHistory={myHistory} books={books} />}
           {view === "browse" && <MemberBrowse books={books} search={search} setSearch={setSearch} onSelectBook={setSelectedBook} myRequests={myRequests} myReservations={myReservations} />}
         </main>
@@ -3385,23 +3636,32 @@ function MemberHome({ member, myActive, myOverdue, myHistory, books, myNotificat
   );
 }
 
-function MemberMyBooks({ myActive, myOverdue, books, myRequests, myReservations, onSelectBook, onCancelRequest, onCancelReservation }: {
+function MemberMyBooks({ myActive, myOverdue, books, myRequests, myReservations, onSelectBook, onCancelRequest, onCancelReservation, onRequestReturn, onRefresh }: {
   myActive: Loan[]; myOverdue: Loan[]; books: Book[];
   myRequests: BorrowRequest[]; myReservations: Reservation[];
   onSelectBook: (b: Book) => void;
   onCancelRequest: (id: string) => void;
   onCancelReservation: (id: string) => void;
+  onRequestReturn?: (loanId: string) => void;
+  onRefresh: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<"borrowed" | "requests" | "reservations">("borrowed");
   const [loanStatusFilter, setLoanStatusFilter] = useState<"all" | LoanStatus>("all");
   const [requestStatusFilter, setRequestStatusFilter] = useState<"all" | RequestStatus>("all");
   const [reservationStatusFilter, setReservationStatusFilter] = useState<"all" | ReservationStatus>("all");
+  const [confirmReturn, setConfirmReturn] = useState<Loan | null>(null);
+  const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
+  const [refreshing, setRefreshing] = useState(false);
   
   // Apply sorting
   const allLoans = [...myOverdue, ...myActive];
-  const sortedLoans = sortLoans(allLoans);
-  const sortedRequests = sortBorrowRequests(myRequests);
-  const sortedReservations = sortReservations(myReservations);
+  const sortedLoansBase = sortLoans(allLoans);
+  const sortedRequestsBase = sortBorrowRequests(myRequests);
+  const sortedReservationsBase = sortReservations(myReservations);
+  
+  const sortedLoans = sortOrder === "newest" ? sortedLoansBase : [...sortedLoansBase].reverse();
+  const sortedRequests = sortOrder === "newest" ? sortedRequestsBase : [...sortedRequestsBase].reverse();
+  const sortedReservations = sortOrder === "newest" ? sortedReservationsBase : [...sortedReservationsBase].reverse();
   
   // Apply filters
   const filteredLoans = loanStatusFilter === "all"
@@ -3416,72 +3676,110 @@ function MemberMyBooks({ myActive, myOverdue, books, myRequests, myReservations,
     ? sortedReservations
     : sortedReservations.filter(r => r.status === reservationStatusFilter);
   
-  const activeReqs = sortedRequests.filter(r => r.status !== "cancelled" && r.status !== "fulfilled");
-  const activeRes = sortedReservations.filter(r => r.status !== "cancelled" && r.status !== "expired" && r.status !== "claimed");
+  const activeReqs = sortedRequests.filter(r => r.status !== "cancelled" && r.status !== "fulfilled" && r.status !== "rejected");
+  const activeRes = sortedReservations.filter(r => r.status !== "cancelled" && r.status !== "expired" && r.status !== "claimed" && r.status !== "rejected");
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
+    <>
+      {confirmReturn && (
+        <ReturnLoanConfirmModal
+          loan={confirmReturn}
+          onClose={() => setConfirmReturn(null)}
+          onConfirm={() => {
+            if (onRequestReturn) onRequestReturn(confirmReturn.id);
+          }}
+        />
+      )}
     <div className="flex flex-col gap-6">
-      <div>
+      <div className="flex items-center justify-between flex-wrap gap-3">
         <h1 className="text-3xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>My Books</h1>
+        <button 
+          onClick={handleRefresh}
+          disabled={refreshing}
+          className="flex items-center gap-2 px-3 py-2 rounded bg-secondary text-secondary-foreground text-sm hover:opacity-90 transition-opacity disabled:opacity-50"
+          title="Refresh my books"
+        >
+          <RotateCcw size={14} className={refreshing ? "animate-spin" : ""} /> Refresh
+        </button>
       </div>
 
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex gap-2 flex-wrap">
           {([
             { id: "borrowed", label: "Borrowed", count: allLoans.length },
-            { id: "requests", label: "Requests", count: myRequests.length },
-            { id: "reservations", label: "Reservations", count: myReservations.length },
+            { id: "requests", label: "Requests", count: activeReqs.length },
+            { id: "reservations", label: "Reservations", count: activeRes.length },
           ] as const).map(t => (
             <button key={t.id} onClick={() => setTab(t.id)} className={`px-3 py-1.5 rounded text-xs font-mono uppercase tracking-wide transition-colors ${tab === t.id ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:bg-secondary"}`}>
               {t.label} {t.count > 0 && `(${t.count})`}
             </button>
           ))}
         </div>
-        {tab === "borrowed" && (
+        <div className="flex items-center gap-2">
           <select 
             className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
             style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
-            value={loanStatusFilter}
-            onChange={e => setLoanStatusFilter(e.target.value as typeof loanStatusFilter)}
+            value={sortOrder}
+            onChange={e => setSortOrder(e.target.value as typeof sortOrder)}
           >
-            <option value="all">All</option>
-            <option value="active">Active</option>
-            <option value="overdue">Overdue</option>
-            <option value="returned">Returned</option>
+            <option value="newest">Newest First</option>
+            <option value="oldest">Oldest First</option>
           </select>
-        )}
-        {tab === "requests" && (
-          <select 
-            className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
-            style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
-            value={requestStatusFilter}
-            onChange={e => setRequestStatusFilter(e.target.value as typeof requestStatusFilter)}
-          >
-            <option value="all">All</option>
-            <option value="pending">Pending</option>
-            <option value="accepted">Accepted</option>
-            <option value="rejected">Rejected</option>
-            <option value="fulfilled">Fulfilled</option>
-            <option value="cancelled">Cancelled</option>
-          </select>
-        )}
-        {tab === "reservations" && (
-          <select 
-            className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
-            style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
-            value={reservationStatusFilter}
-            onChange={e => setReservationStatusFilter(e.target.value as typeof reservationStatusFilter)}
-          >
-            <option value="all">All</option>
-            <option value="pending">Pending</option>
-            <option value="waiting">Waiting</option>
-            <option value="ready">Ready</option>
-            <option value="rejected">Rejected</option>
-            <option value="claimed">Claimed</option>
-            <option value="expired">Expired</option>
-            <option value="cancelled">Cancelled</option>
-          </select>
-        )}
+          {tab === "borrowed" && (
+            <select 
+              className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
+              style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
+              value={loanStatusFilter}
+              onChange={e => setLoanStatusFilter(e.target.value as typeof loanStatusFilter)}
+            >
+              <option value="all">All</option>
+              <option value="active">Active</option>
+              <option value="overdue">Overdue</option>
+              <option value="returned">Returned</option>
+            </select>
+          )}
+          {tab === "requests" && (
+            <select 
+              className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
+              style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
+              value={requestStatusFilter}
+              onChange={e => setRequestStatusFilter(e.target.value as typeof requestStatusFilter)}
+            >
+              <option value="all">All</option>
+              <option value="pending">Pending</option>
+              <option value="accepted">Accepted</option>
+              <option value="rejected">Rejected</option>
+              <option value="fulfilled">Fulfilled</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          )}
+          {tab === "reservations" && (
+            <select 
+              className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
+              style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
+              value={reservationStatusFilter}
+              onChange={e => setReservationStatusFilter(e.target.value as typeof reservationStatusFilter)}
+            >
+              <option value="all">All</option>
+              <option value="pending">Pending</option>
+              <option value="waiting">Waiting</option>
+              <option value="ready">Ready</option>
+              <option value="rejected">Rejected</option>
+              <option value="claimed">Claimed</option>
+              <option value="expired">Expired</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          )}
+        </div>
       </div>
 
       {tab === "borrowed" && (
@@ -3498,6 +3796,7 @@ function MemberMyBooks({ myActive, myOverdue, books, myRequests, myReservations,
                 const days = daysUntil(loan.due);
                 const isOverdue = loan.status === "overdue";
                 const isUrgent = !isOverdue && days <= 3;
+                const canReturn = loan.status === "active" || loan.status === "overdue";
                 return (
                   <div key={loan.id} className={`flex gap-5 p-5 rounded-xl border ${isOverdue ? "border-red-200 bg-red-50/40" : "bg-card border-border"}`}>
                     <div className="w-16 h-24 rounded-lg overflow-hidden bg-secondary shrink-0">
@@ -3513,15 +3812,28 @@ function MemberMyBooks({ myActive, myOverdue, books, myRequests, myReservations,
                           <StatusBadge status={loan.status} />
                         </div>
                         <div className="flex items-center gap-4 mt-3 text-xs font-mono text-muted-foreground">
-                          <span>Issued {formatDate(parseDate(loan.issued))}</span>
+                          <span>Issued {formatDateTime(loan.issued)}</span>
                           <span className="text-border">·</span>
                           <span className={isOverdue ? "text-red-600 font-medium" : isUrgent ? "text-amber-600 font-medium" : ""}>
                             {isOverdue ? `${Math.abs(days)}d overdue` : `Due ${formatDate(parseDate(loan.due))} (${days}d left)`}
                           </span>
                         </div>
                       </div>
-                      {isOverdue && <div className="mt-3 inline-flex items-center gap-1.5 text-xs text-red-600 bg-red-100 px-3 py-1.5 rounded-full font-medium w-fit"><AlertCircle size={11} /> Return as soon as possible</div>}
-                      {isUrgent && !isOverdue && <div className="mt-3 inline-flex items-center gap-1.5 text-xs text-amber-700 bg-amber-100 px-3 py-1.5 rounded-full font-medium w-fit"><Clock size={11} /> Due soon</div>}
+                      <div className="flex items-center gap-2 mt-3">
+                        {isOverdue && <div className="inline-flex items-center gap-1.5 text-xs text-red-600 bg-red-100 px-3 py-1.5 rounded-full font-medium"><AlertCircle size={11} /> Return as soon as possible</div>}
+                        {isUrgent && !isOverdue && <div className="inline-flex items-center gap-1.5 text-xs text-amber-700 bg-amber-100 px-3 py-1.5 rounded-full font-medium"><Clock size={11} /> Due soon</div>}
+                        {loan.returnRequested ? (
+                          <div className="inline-flex items-center gap-1.5 text-xs text-foreground bg-secondary px-3 py-1.5 rounded-full font-medium ml-auto">
+                            <RotateCcw size={11} /> Return requested
+                          </div>
+                        ) : canReturn && onRequestReturn ? (
+                          <button 
+                            onClick={() => setConfirmReturn(loan)}
+                            className="inline-flex items-center gap-1.5 text-xs text-primary bg-primary/10 hover:bg-primary/20 px-3 py-1.5 rounded-full font-medium transition-colors ml-auto">
+                            <RotateCcw size={11} /> Request Return
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
                 );
@@ -3644,6 +3956,7 @@ function MemberMyBooks({ myActive, myOverdue, books, myRequests, myReservations,
         </div>
       )}
     </div>
+    </>
   );
 }
 
@@ -3684,7 +3997,7 @@ function MemberHistory({ myHistory, books }: { myHistory: Loan[]; books: Book[] 
                   <div className="flex items-center gap-4 text-xs">
                     <div className="flex items-center gap-1.5 text-muted-foreground">
                       <Calendar size={12} />
-                      <span>Issued: {formatDate(parseDate(loan.issued))}</span>
+                      <span>Issued: {formatDateTime(loan.issued)}</span>
                     </div>
                     <div className="flex items-center gap-1.5 text-muted-foreground">
                       <RotateCcw size={12} />
@@ -3771,6 +4084,9 @@ function MemberBrowse({ books, search, setSearch, onSelectBook, myRequests, myRe
               <div>
                 <p className="text-sm font-medium text-foreground leading-snug line-clamp-2">{book.title}</p>
                 <p className="text-xs text-muted-foreground mt-0.5">{book.author} · {book.year}</p>
+                {book.synopsis && (
+                  <p className="text-xs text-muted-foreground mt-2 line-clamp-2">{book.synopsis}</p>
+                )}
                 <div className="flex items-center justify-between mt-2">
                   <span className="text-xs px-2 py-0.5 rounded bg-secondary text-muted-foreground">{book.genre}</span>
                   <span className={`text-xs font-mono font-medium ${book.available === 0 ? "text-destructive" : "text-emerald-700"}`}>
@@ -3954,7 +4270,7 @@ function LoginScreen({ onLogin, members }: { onLogin: (role: Role, memberId?: st
         setOtpCode(""); // Clear the input
         setResendCountdown(30);
         // Show success message briefly
-        setOtpError("✓ New code sent to your email!");
+        setOtpError("New code sent to your email.");
         setTimeout(() => setOtpError(""), 3000);
       } else {
         setOtpError(result.message);
@@ -4177,14 +4493,11 @@ export default function App({ currentUser }: AppProps) {
         const isAdminOrLibrarian = currentUser.role === 'admin' || currentUser.role === 'librarian';
         
         // Always load books (everyone can see books)
-        console.log("📚 Loading books...");
         const booksData = await getAllBooks();
         setBooks(booksData.map(firebaseBookToUI));
-        console.log("✅ Books loaded:", booksData.length);
         
         // Only load all loans, members, requests, and reservations for admins/librarians
         if (isAdminOrLibrarian) {
-          console.log("👥 Loading all loans, members, requests, reservations, and notifications...");
           const [loansData, membersData, requestsData, reservationsData, notificationsData] = await Promise.all([
             getAllLoans(),
             getAllMembers(),
@@ -4197,9 +4510,7 @@ export default function App({ currentUser }: AppProps) {
           setBorrowRequests(requestsData.map(firebaseBorrowRequestToUI));
           setReservations(reservationsData.map(firebaseReservationToUI));
           setNotifications(notificationsData.map(firebaseNotificationToUI));
-          console.log("✅ Admin data loaded - Requests:", requestsData.length, "Reservations:", reservationsData.length, "Notifications:", notificationsData.length);
         } else {
-          console.log("👤 Member login - loading own loans, requests, reservations, and notifications");
           const [loansData, requestsData, reservationsData, notificationsData] = await Promise.all([
             getMemberLoans(currentUser.uid),
             getMemberBorrowRequests(currentUser.uid),
@@ -4212,14 +4523,11 @@ export default function App({ currentUser }: AppProps) {
           setBorrowRequests(requestsData.map(firebaseBorrowRequestToUI));
           setReservations(reservationsData.map(firebaseReservationToUI));
           setNotifications(notificationsData.map(firebaseNotificationToUI));
-          console.log("✅ Member data loaded - Loans:", loansData.length, "Requests:", requestsData.length, "Reservations:", reservationsData.length, "Notifications:", notificationsData.length);
-          console.log("📬 Loaded notifications:", notificationsData);
         }
       } catch (error) {
-        console.error("❌ Failed to load data:", error);
+        // Silent error - production mode
       } finally {
         setLoading(false);
-        console.log("✅ Loading complete");
       }
     };
 
@@ -4237,18 +4545,44 @@ export default function App({ currentUser }: AppProps) {
     auth.signOut(); // This will trigger SecureApp to show login screen
   };
 
+  const handleRefresh = async () => {
+    try {
+      const isAdminOrLibrarian = currentUser.role === 'admin' || currentUser.role === 'librarian';
+      
+      if (isAdminOrLibrarian) {
+        const [loansData, requestsData, reservationsData] = await Promise.all([
+          getAllLoans(),
+          getAllBorrowRequests(),
+          getAllReservations(),
+        ]);
+        setLoans(loansData.map(firebaseLoanToUI));
+        setBorrowRequests(requestsData.map(firebaseBorrowRequestToUI));
+        setReservations(reservationsData.map(firebaseReservationToUI));
+      } else {
+        const [loansData, requestsData, reservationsData] = await Promise.all([
+          getMemberLoans(currentUser.uid),
+          getMemberBorrowRequests(currentUser.uid),
+          getMemberReservations(currentUser.uid),
+        ]);
+        setLoans(loansData.map(firebaseLoanToUI));
+        setBorrowRequests(requestsData.map(firebaseBorrowRequestToUI));
+        setReservations(reservationsData.map(firebaseReservationToUI));
+      }
+    } catch (error) {
+      // Silent error - production mode
+    }
+  };
+
   const handleRequestBorrow = async (memberId: string, memberName: string, bookId: string) => {
     const book = books.find(b => b.id === bookId);
     if (!book) return;
     
     try {
-      console.log("📝 Creating borrow request for:", memberName, "Book:", book.title);
       const request = await createBorrowRequest(memberId, memberName, bookId, book.title);
       const uiRequest = firebaseBorrowRequestToUI(request);
       setBorrowRequests(prev => [...prev, uiRequest]);
       
       // Create notification for librarian in Firebase
-      console.log("📧 Creating librarian notification for new request");
       const notification = await createNotification(
         "librarian",
         "new_request",
@@ -4257,7 +4591,6 @@ export default function App({ currentUser }: AppProps) {
       );
       setNotifications(prev => [...prev, firebaseNotificationToUI(notification)]);
       
-      console.log("✅ Borrow request created successfully");
     } catch (error) {
       console.error("❌ Failed to create borrow request:", error);
     }
@@ -4268,13 +4601,11 @@ export default function App({ currentUser }: AppProps) {
     if (!book) return;
     
     try {
-      console.log("📝 Creating reservation for:", memberName, "Book:", book.title);
       const reservation = await createReservation(memberId, memberName, bookId, book.title);
       const uiReservation = firebaseReservationToUI(reservation);
       setReservations(prev => [...prev, uiReservation]);
       
       // Create notification for librarian in Firebase
-      console.log("📧 Creating librarian notification for new reservation");
       const notification = await createNotification(
         "librarian",
         "new_request",
@@ -4283,18 +4614,36 @@ export default function App({ currentUser }: AppProps) {
       );
       setNotifications(prev => [...prev, firebaseNotificationToUI(notification)]);
       
-      console.log("✅ Reservation created successfully, queue position:", reservation.queuePosition);
     } catch (error) {
       console.error("❌ Failed to create reservation:", error);
     }
   };
 
+  const handleRequestReturn = async (loanId: string) => {
+    const loan = loans.find(l => l.id === loanId);
+    if (!loan) return;
+
+    try {
+      await requestLoanReturn(loanId, currentUser.uid, currentUser.displayName);
+      setLoans(prev => prev.map(l => l.id === loanId ? { ...l, returnRequested: true } : l));
+
+      const notification = await createNotification(
+        "librarian",
+        "return_requested",
+        `${loan.member} has requested to return "${loan.book}".`,
+        { loanId: loanId, bookId: loan.bookId }
+      );
+      setNotifications(prev => [...prev, firebaseNotificationToUI(notification)]);
+    } catch (error: any) {
+      console.error("❌ Failed to request loan return:", error);
+      alert(error.message || "Failed to request return");
+    }
+  };
+
   const handleCancelRequest = async (reqId: string) => {
     try {
-      console.log("❌ Cancelling borrow request:", reqId);
       await updateBorrowRequestStatus(reqId, "cancelled");
       setBorrowRequests(prev => prev.map(r => r.id === reqId ? { ...r, status: "cancelled" } : r));
-      console.log("✅ Borrow request cancelled");
     } catch (error) {
       console.error("❌ Failed to cancel request:", error);
     }
@@ -4302,12 +4651,98 @@ export default function App({ currentUser }: AppProps) {
 
   const handleCancelReservation = async (resId: string) => {
     try {
-      console.log("❌ Cancelling reservation:", resId);
       await updateReservationStatus(resId, "cancelled");
       setReservations(prev => prev.map(r => r.id === resId ? { ...r, status: "cancelled" } : r));
-      console.log("✅ Reservation cancelled");
     } catch (error) {
       console.error("❌ Failed to cancel reservation:", error);
+    }
+  };
+
+  const handleReturn = async (id: string) => {
+    const loan = loans.find(l => l.id === id);
+    if (!loan) return;
+
+    try {
+      await returnLoanInFirebase(id, currentUser.uid, currentUser.displayName);
+
+      const returnDate = todayStr();
+      const dueDate = loan.due;
+      setLoans(prev => prev.map(l => l.id === id ? { ...l, status: "returned", returnRequested: false } : l));
+      setBooks(prev => prev.map(b => b.id === loan.bookId ? { ...b, available: b.available + 1 } : b));
+
+      const waitingForBook = reservations
+        .filter(r => r.bookId === loan.bookId && r.status === "waiting")
+        .sort((a, b) => a.queuePosition - b.queuePosition);
+
+      if (waitingForBook.length === 0) {
+        return;
+      }
+
+      const first = waitingForBook[0];
+      const claimEnd = addDays(returnDate > dueDate ? returnDate : dueDate, 2);
+
+      await updateReservationStatus(first.id, "ready");
+
+      setReservations(prev => prev.map(r => {
+        if (r.id === first.id) return { ...r, status: "ready" as ReservationStatus, claimBy: claimEnd, notifiedAt: returnDate };
+        if (r.bookId === loan.bookId && r.status === "waiting" && r.id !== first.id) return { ...r, queuePosition: r.queuePosition - 1 };
+        return r;
+      }));
+
+      setNotifications(prev => {
+        const notificationsToAdd = [
+          {
+            id: nid(),
+            to: first.memberId,
+            type: "book_available",
+            message: `"${loan.book}" is now available for you to collect. Please pick it up by ${claimEnd}.${returnDate < dueDate ? " The book was returned early — you have extra time to collect." : ""}`,
+            createdAt: returnDate,
+            read: false,
+            relatedBookId: loan.bookId,
+            relatedReservationId: first.id,
+          },
+        ];
+
+        if (waitingForBook.length > 1) {
+          const queueUpdates = waitingForBook.slice(1).map(r => ({
+            id: nid(),
+            to: r.memberId,
+            type: "queue_update",
+            message: `Your queue position for "${loan.book}" has moved up to #${r.queuePosition - 1}.`,
+            createdAt: returnDate,
+            read: false,
+            relatedBookId: loan.bookId,
+            relatedReservationId: r.id,
+          }));
+          return [...prev, ...notificationsToAdd, ...queueUpdates];
+        }
+
+        return [...prev, ...notificationsToAdd];
+      });
+    } catch (error: any) {
+      console.error("❌ Failed to return loan:", error);
+      alert(error.message || "Failed to return loan");
+    }
+  };
+
+  const handleMarkLoanOverdue = async (loanId: string) => {
+    const loan = loans.find(l => l.id === loanId);
+    if (!loan) return;
+
+    try {
+      await updateLoanStatus(loanId, "overdue");
+      setLoans(prev => prev.map(l => l.id === loanId ? { ...l, status: "overdue" } : l));
+
+      const notification = await createNotification(
+        loan.memberId,
+        "loan_overdue",
+        `Your loan for "${loan.book}" has been marked overdue by a librarian.`,
+        { loanId, bookId: loan.bookId }
+      );
+      setNotifications(prev => [...prev, firebaseNotificationToUI(notification)]);
+    } catch (error: any) {
+      console.error("❌ Failed to mark loan overdue:", error);
+      alert(error.message || "Failed to mark loan overdue");
     }
   };
 
@@ -4317,10 +4752,8 @@ export default function App({ currentUser }: AppProps) {
 
   const handleMarkMemberNotifRead = async (memberId: string) => {
     try {
-      console.log("📖 Marking all notifications as read for member:", memberId);
       await markAllNotificationsAsRead(memberId);
       setNotifications(prev => prev.map(n => n.to === memberId ? { ...n, read: true } : n));
-      console.log("✅ All notifications marked as read");
     } catch (error) {
       console.error("❌ Failed to mark member notifications as read:", error);
     }
@@ -4383,10 +4816,12 @@ export default function App({ currentUser }: AppProps) {
         onReserve={handleReserve}
         onCancelRequest={handleCancelRequest}
         onCancelReservation={handleCancelReservation}
+        onReturn={handleRequestReturn}
         darkMode={darkMode}
         setDarkMode={setDarkMode}
         onUpdateName={(name) => handleUpdateMemberName(member.id, name)}
         onMarkNotifRead={() => handleMarkMemberNotifRead(member.id)}
+        handleRefresh={handleRefresh}
       />
     );
   }
@@ -4399,8 +4834,10 @@ export default function App({ currentUser }: AppProps) {
       borrowRequests={borrowRequests} reservations={reservations} notifications={notifications}
       setBooks={setBooks} setLoans={setLoans} setMembers={setMembers}
       setBorrowRequests={setBorrowRequests} setReservations={setReservations} setNotifications={setNotifications}
+      onMarkOverdue={handleMarkLoanOverdue}
       darkMode={darkMode} setDarkMode={setDarkMode}
       adminName={adminName} setAdminName={setAdminName}
+      handleRefresh={handleRefresh}
     />
   );
 }
