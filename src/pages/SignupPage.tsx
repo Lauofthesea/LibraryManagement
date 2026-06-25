@@ -47,8 +47,28 @@ export default function SignupPage() {
       return false;
     }
 
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters");
+    if (password.length < 12) {
+      setError("Password must be at least 12 characters");
+      return false;
+    }
+
+    if (!/[A-Z]/.test(password)) {
+      setError("Password must contain at least one uppercase letter");
+      return false;
+    }
+
+    if (!/[a-z]/.test(password)) {
+      setError("Password must contain at least one lowercase letter");
+      return false;
+    }
+
+    if (!/[0-9]/.test(password)) {
+      setError("Password must contain at least one number");
+      return false;
+    }
+
+    if (!/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password)) {
+      setError("Password must contain at least one special character");
       return false;
     }
 
@@ -77,7 +97,6 @@ export default function SignupPage() {
 
       // Generate counter-based member ID (only for students/members)
       const memberId = await getNextId("members");
-      console.log("Generated member ID:", memberId);
 
       // Create Firestore user profile with counter-based ID
       await setDoc(doc(db, "users", memberId), {
@@ -334,7 +353,7 @@ export default function SignupPage() {
             <div className="relative">
               <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input 
-                className={`${inputCls} pl-10 pr-10`}
+                className={`${inputCls} pl-10 pr-10 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden`}
                 type={showPassword ? "text" : "password"}
                 placeholder="••••••••" 
                 value={password} 
@@ -349,6 +368,25 @@ export default function SignupPage() {
                 {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </div>
+            {password && (
+              <div className="text-xs space-y-1 mt-1">
+                <p className={password.length >= 12 ? "text-green-600" : "text-muted-foreground"}>
+                  {password.length >= 12 ? "✓" : "○"} At least 12 characters
+                </p>
+                <p className={/[A-Z]/.test(password) ? "text-green-600" : "text-muted-foreground"}>
+                  {/[A-Z]/.test(password) ? "✓" : "○"} One uppercase letter
+                </p>
+                <p className={/[a-z]/.test(password) ? "text-green-600" : "text-muted-foreground"}>
+                  {/[a-z]/.test(password) ? "✓" : "○"} One lowercase letter
+                </p>
+                <p className={/[0-9]/.test(password) ? "text-green-600" : "text-muted-foreground"}>
+                  {/[0-9]/.test(password) ? "✓" : "○"} One number
+                </p>
+                <p className={/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password) ? "text-green-600" : "text-muted-foreground"}>
+                  {/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password) ? "✓" : "○"} One special character (!@#$%...)
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-2">
@@ -356,7 +394,7 @@ export default function SignupPage() {
             <div className="relative">
               <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input 
-                className={`${inputCls} pl-10 pr-10`}
+                className={`${inputCls} pl-10 pr-10 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden`}
                 type={showConfirm ? "text" : "password"}
                 placeholder="••••••••" 
                 value={confirmPassword} 

@@ -85,9 +85,17 @@ export async function addBook(
       sanitizedBook.isbn = sanitizeInput(bookData.isbn.trim());
     }
 
-    // Add cover URL if provided
+    // Add cover URL if provided (supports both URLs and uploaded file paths)
     if ((bookData as any).cover) {
-      sanitizedBook.cover = (bookData as any).cover;
+      const coverValue = (bookData as any).cover;
+      // Check if it's a URL (starts with http:// or https://)
+      if (typeof coverValue === 'string' && (coverValue.startsWith('http://') || coverValue.startsWith('https://'))) {
+        // Direct URL - use as-is
+        sanitizedBook.cover = coverValue;
+      } else if (typeof coverValue === 'string' && coverValue.length > 0) {
+        // Uploaded file path or relative path
+        sanitizedBook.cover = coverValue;
+      }
     }
 
     // Add synopsis if provided
@@ -192,8 +200,14 @@ export async function updateBook(
     // Handle cover URL
     if ((updates as any).cover !== undefined) {
       const coverValue = (updates as any).cover;
-      console.log("🖼️ Updating cover:", coverValue ? (coverValue.substring(0, 50) + "...") : "EMPTY");
-      sanitizedUpdates.cover = coverValue;
+      // Support both URLs and uploaded file paths
+      if (typeof coverValue === 'string' && (coverValue.startsWith('http://') || coverValue.startsWith('https://'))) {
+        sanitizedUpdates.cover = coverValue; // Direct URL
+      } else if (typeof coverValue === 'string' && coverValue.length > 0) {
+        sanitizedUpdates.cover = coverValue; // Uploaded file path
+      } else {
+        sanitizedUpdates.cover = coverValue; // Empty or null (remove cover)
+      }
     }
 
     // Handle synopsis
@@ -202,12 +216,8 @@ export async function updateBook(
     }
 
     sanitizedUpdates.updatedAt = serverTimestamp();
-    
-    console.log("💾 About to update Firestore with:", Object.keys(sanitizedUpdates));
 
     await updateDoc(bookRef, sanitizedUpdates);
-    
-    console.log("✅ Firestore update complete");
 
     // Log audit event (filter out undefined values from the logged updates)
     const auditUpdates: any = {};
@@ -305,14 +315,12 @@ export async function getAllBooks(): Promise<Book[]> {
     
     const books = snapshot.docs.map(doc => {
       const data = doc.data();
-      const book = {
+      return {
         id: doc.id,
         ...data,
         addedAt: data.addedAt?.toDate() || new Date(),
         updatedAt: data.updatedAt?.toDate() || new Date(),
       } as Book;
-      console.log(`Book ${book.title}: copies=${book.copies}, available=${book.available}, cover=${book.cover ? book.cover.substring(0, 30) + "..." : "NONE"}`);
-      return book;
     });
     
     return books;

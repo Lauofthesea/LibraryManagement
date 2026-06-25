@@ -1,10 +1,9 @@
 import { useState, useEffect } from "react";
 import { BookOpen, AlertCircle, Loader2, Mail, Info, Clock, Eye, EyeOff } from "lucide-react";
-import { signIn, verifyCredentials } from "../../services/authService";
+import { signIn } from "../../services/authService";
 import { signInWithGoogle } from "../../services/googleAuthService";
 import { sendOTPToEmail, verifyOTP, resendOTP } from "../../services/otpService";
 import { User } from "../../types";
-import { auth } from "../../firebase/config";
 
 interface LoginFormProps {
   onSuccess: (user: User) => void;
@@ -36,7 +35,6 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
   const [otpLoading, setOtpLoading] = useState(false);
   const [pendingUser, setPendingUser] = useState<User | null>(null);
   const [resendCountdown, setResendCountdown] = useState(0);
-  const [authMethod, setAuthMethod] = useState<"email" | "google">("email");
 
   const reset = () => {
     setEmail("");
@@ -78,7 +76,6 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
       // Set email for OTP and store user
       setEmail(userProfile.email);
       setPendingUser(userProfile);
-      setAuthMethod("google");
 
       // DON'T sign out - keep Firebase session active
       // Just require OTP verification before allowing app access
@@ -109,7 +106,6 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
       
       // Store user data and auth method
       setPendingUser(result.user);
-      setAuthMethod("email");
       
       // Don't sign out - keep Firebase session
       // Just require OTP before allowing app access
@@ -278,7 +274,7 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
           <Field label="Password">
             <div className="relative">
               <input
-                className={inputCls}
+                className={`${inputCls} [&::-ms-reveal]:hidden [&::-ms-clear]:hidden`}
                 type={showPassword ? "text" : "password"}
                 placeholder="••••••••"
                 value={password}

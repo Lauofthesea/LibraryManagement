@@ -79,12 +79,11 @@ export default function SecureApp() {
   };
 
   const handleLoginSuccess = (loggedInUser: User) => {
-    console.log("🎉 SecureApp: handleLoginSuccess called with user:", loggedInUser.email);
+    // User successfully logged in
     setOtpVerified(true); // Mark OTP as verified
     sessionStorage.setItem('otpVerified', 'true'); // Persist to session storage
     setUser(loggedInUser);
     setSessionExpired(false);
-    console.log("🎉 SecureApp: User state updated, should show App now");
   };
 
   const handleLogout = async () => {

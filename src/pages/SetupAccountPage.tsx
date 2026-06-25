@@ -40,8 +40,28 @@ export default function SetupAccountPage() {
       return false;
     }
 
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters");
+    if (password.length < 12) {
+      setError("Password must be at least 12 characters");
+      return false;
+    }
+
+    if (!/[A-Z]/.test(password)) {
+      setError("Password must contain at least one uppercase letter");
+      return false;
+    }
+
+    if (!/[a-z]/.test(password)) {
+      setError("Password must contain at least one lowercase letter");
+      return false;
+    }
+
+    if (!/[0-9]/.test(password)) {
+      setError("Password must contain at least one number");
+      return false;
+    }
+
+    if (!/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password)) {
+      setError("Password must contain at least one special character");
       return false;
     }
 
@@ -85,7 +105,6 @@ export default function SetupAccountPage() {
         window.location.href = '/'; // Redirect to root (will show App since user is authenticated)
       }, 2000);
     } catch (err: any) {
-      console.error("Error linking password:", err);
       if (err.code === "auth/provider-already-linked") {
         setError("This account already has a password. Please sign in.");
       } else if (err.code === "auth/email-already-in-use") {
@@ -212,9 +231,9 @@ export default function SetupAccountPage() {
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => { setPassword(e.target.value); setError(""); }}
-                placeholder="Enter password (min 6 characters)"
+                placeholder="Min 12 chars, A-Z, a-z, 0-9, !@#..."
                 disabled={loading}
-                className="w-full pl-10 pr-10 py-2 bg-background text-foreground border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full pl-10 pr-10 py-2 bg-background text-foreground border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-primary [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
                 autoFocus
               />
               <button
@@ -237,7 +256,7 @@ export default function SetupAccountPage() {
                 onChange={(e) => { setConfirmPassword(e.target.value); setError(""); }}
                 placeholder="Confirm your password"
                 disabled={loading}
-                className="w-full pl-10 pr-10 py-2 bg-background text-foreground border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                className="w-full pl-10 pr-10 py-2 bg-background text-foreground border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-primary [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
               />
               <button
                 type="button"
@@ -250,10 +269,26 @@ export default function SetupAccountPage() {
 
           {/* Password requirements */}
           <div className="bg-secondary/50 rounded-md p-3 text-xs text-muted-foreground">
-            <p className="font-medium mb-1">Password Requirements:</p>
-            <ul className="list-disc list-inside space-y-0.5">
-              <li className={password.length >= 6 ? "text-green-600" : ""}>At least 6 characters</li>
-              <li className={password && confirmPassword && password === confirmPassword ? "text-green-600" : ""}>Passwords match</li>
+            <p className="font-medium mb-2">Password Requirements (ISO 27001):</p>
+            <ul className="space-y-1">
+              <li className={password.length >= 12 ? "text-green-600" : ""}>
+                {password.length >= 12 ? "✓" : "○"} At least 12 characters
+              </li>
+              <li className={/[A-Z]/.test(password) ? "text-green-600" : ""}>
+                {/[A-Z]/.test(password) ? "✓" : "○"} One uppercase letter (A-Z)
+              </li>
+              <li className={/[a-z]/.test(password) ? "text-green-600" : ""}>
+                {/[a-z]/.test(password) ? "✓" : "○"} One lowercase letter (a-z)
+              </li>
+              <li className={/[0-9]/.test(password) ? "text-green-600" : ""}>
+                {/[0-9]/.test(password) ? "✓" : "○"} One number (0-9)
+              </li>
+              <li className={/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password) ? "text-green-600" : ""}>
+                {/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password) ? "✓" : "○"} One special character (!@#$%...)
+              </li>
+              <li className={password && confirmPassword && password === confirmPassword ? "text-green-600" : ""}>
+                {password && confirmPassword && password === confirmPassword ? "✓" : "○"} Passwords match
+              </li>
             </ul>
           </div>
 

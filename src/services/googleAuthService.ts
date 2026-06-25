@@ -37,8 +37,6 @@ export async function signInWithGoogle(): Promise<{
       const existingData = existingDoc.data();
       const existingId = existingDoc.id;
       
-      console.log("✅ Linking Google auth to existing account:", firebaseUser.email);
-      
       // Update the existing account with Google info
       await setDoc(doc(db, "users", existingId), {
         ...existingData,
@@ -72,7 +70,6 @@ export async function signInWithGoogle(): Promise<{
     if (isNewUser) {
       // Generate counter-based member ID (only for students)
       const memberId = await getNextId("members");
-      console.log("Generated member ID for Google user:", memberId);
 
       // New user - create profile with counter-based ID
       const userData = {
@@ -88,8 +85,6 @@ export async function signInWithGoogle(): Promise<{
       };
 
       await setDoc(doc(db, "users", memberId), userData);
-
-      console.log("✅ New user account created:", firebaseUser.email);
 
       return {
         success: true,
@@ -112,8 +107,6 @@ export async function signInWithGoogle(): Promise<{
         lastLogin: serverTimestamp(),
       }, { merge: true });
 
-      console.log("✅ Existing user logged in:", firebaseUser.email);
-
       return {
         success: true,
         user: {
@@ -129,8 +122,6 @@ export async function signInWithGoogle(): Promise<{
       };
     }
   } catch (error: any) {
-    console.error("Google sign-in error:", error);
-
     // Handle specific errors
     if (error.code === "auth/popup-closed-by-user") {
       return {
@@ -154,14 +145,4 @@ export async function signInWithGoogle(): Promise<{
       message: error.message || "Failed to sign in with Google. Please try again.",
     };
   }
-}
-
-/**
- * Send OTP after Google authentication
- */
-export async function sendOTPAfterGoogleAuth(email: string): Promise<{
-  success: boolean;
-  message: string;
-}> {
-  return await sendOTPToEmail(email);
 }

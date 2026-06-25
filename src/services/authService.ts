@@ -24,7 +24,7 @@ const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 /**
  * Session management
  */
-let sessionTimer: NodeJS.Timeout | null = null;
+let sessionTimer: ReturnType<typeof setTimeout> | null = null;
 
 function startSessionTimeout(onTimeout: () => void): void {
   if (sessionTimer) {

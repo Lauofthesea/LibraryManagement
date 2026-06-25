@@ -9,14 +9,36 @@ export function validateEmail(email: string): boolean {
 }
 
 /**
- * Validates password strength
- * Requirements: minimum 6 characters only
+ * Validates password strength according to ISO 27001 standards
+ * Requirements:
+ * - Minimum 12 characters
+ * - At least one uppercase letter (A-Z)
+ * - At least one lowercase letter (a-z)
+ * - At least one number (0-9)
+ * - At least one special character (!@#$%^&*()_+-=[]{}|;:,.<>?)
  */
 export function validatePassword(password: string): { valid: boolean; message: string } {
-  if (password.length < 6) {
-    return { valid: false, message: "Password must be at least 6 characters" };
+  if (password.length < 12) {
+    return { valid: false, message: "Password must be at least 12 characters" };
   }
-  return { valid: true, message: "Password is valid" };
+
+  if (!/[A-Z]/.test(password)) {
+    return { valid: false, message: "Password must contain at least one uppercase letter" };
+  }
+
+  if (!/[a-z]/.test(password)) {
+    return { valid: false, message: "Password must contain at least one lowercase letter" };
+  }
+
+  if (!/[0-9]/.test(password)) {
+    return { valid: false, message: "Password must contain at least one number" };
+  }
+
+  if (!/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password)) {
+    return { valid: false, message: "Password must contain at least one special character (!@#$%^&*...)" };
+  }
+
+  return { valid: true, message: "Password meets all requirements" };
 }
 
 /**

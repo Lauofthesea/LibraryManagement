@@ -1,12 +1,12 @@
 // OTP Service for Email-based Multi-Factor Authentication
 import { collection, addDoc, query, where, getDocs, updateDoc, doc, serverTimestamp } from "firebase/firestore";
-import { db } from "../firebase/config";
+import { db } from "../firebase/config.ts";
 import emailjs from '@emailjs/browser';
 
 // EmailJS Configuration
-const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID || 'service_ko9rat8';
-const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID || 'template_ctrfhlj';
-const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY || '66wpzioXUg-J_sEMX';
+const EMAILJS_SERVICE_ID = 'service_ko9rat8';
+const EMAILJS_TEMPLATE_ID ='template_ctrfhlj';
+const EMAILJS_PUBLIC_KEY = '66wpzioXUg-J_sEMX';
 
 const OTP_EXPIRY_MINUTES = 10;
 const OTP_LENGTH = 6;
@@ -60,32 +60,19 @@ export async function sendOTPToEmail(email: string): Promise<{ success: boolean;
         EMAILJS_PUBLIC_KEY
       );
 
-      console.log("═══════════════════════════════════════");
-      console.log("✅ OTP EMAIL SENT SUCCESSFULLY");
-      console.log("═══════════════════════════════════════");
-      console.log(`To: ${email}`);
-      console.log(`OTP Code: ${otp} (also sent to email)`);
-      console.log(`Expires in: ${OTP_EXPIRY_MINUTES} minutes`);
-      console.log("═══════════════════════════════════════");
-
+      // OTP sent successfully - DO NOT log OTP code for security
       return {
         success: true,
         message: `Verification code sent to ${email}. Check your inbox!`,
       };
     } catch (emailError: any) {
-      // Email failed but OTP is stored - log to console as fallback
-      console.error("Email sending failed, but OTP is stored:", emailError);
-      console.log("═══════════════════════════════════════");
-      console.log("⚠️ EMAIL FAILED - USING CONSOLE FALLBACK");
-      console.log("═══════════════════════════════════════");
-      console.log(`To: ${email}`);
-      console.log(`OTP Code: ${otp}`);
-      console.log(`Expires in: ${OTP_EXPIRY_MINUTES} minutes`);
-      console.log("═══════════════════════════════════════");
+      // Email failed but OTP is stored - return success anyway
+      // Security: DO NOT log OTP code to console in production
+      console.error("Email sending failed (OTP stored in database)");
 
       return {
         success: true,
-        message: `Verification code sent to ${email}. Check your email (or console if email failed).`,
+        message: `Verification code sent to ${email}. Check your email (or contact support if not received).`,
       };
     }
   } catch (error: any) {
@@ -147,8 +134,6 @@ export async function verifyOTP(email: string, otp: string): Promise<{ valid: bo
       verifiedAt: serverTimestamp(),
     });
 
-    console.log("✅ OTP verified successfully for:", email);
-
     return {
       valid: true,
       message: "Verification successful!",
@@ -206,7 +191,7 @@ export async function cleanupExpiredOTPs(): Promise<void> {
       .map(docSnapshot => updateDoc(doc(db, "otpCodes", docSnapshot.id), { deleted: true }));
 
     await Promise.all(deletePromises);
-    console.log(`🧹 Cleaned up ${deletePromises.length} expired/used OTP codes`);
+    // Cleanup complete - don't log count for security
   } catch (error) {
     console.error("Error cleaning up OTPs:", error);
   }

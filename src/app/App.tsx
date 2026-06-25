@@ -6,7 +6,7 @@ import {
   Ban, MoreHorizontal, Mail, Calendar, BookCopy, ShieldOff,
   ShieldCheck, Settings, Bookmark, History, ChevronRight,
   Send, Check, Package, BellRing, Info, Phone, Upload,
-  Sun, Moon, Lock, Smartphone, Edit, Eye, EyeOff,
+  Sun, Moon, Edit, Eye, EyeOff,
 } from "lucide-react";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line,
@@ -14,20 +14,20 @@ import {
 import { auth, db } from "../firebase/config";
 import { doc, updateDoc } from "firebase/firestore";
 import { changePassword, getCurrentUserProfile } from "../services/authService";
+import { signInWithGoogle } from "../services/googleAuthService";
+import { sendOTPToEmail, verifyOTP, resendOTP } from "../services/otpService";
 import { getAllBooks, addBook as addBookToFirebase, updateBook as updateBookInFirebase, deleteBook as deleteBookFromFirebase } from "../services/bookService";
 import { getAllLoans, issueLoan as issueLoanToFirebase, returnLoan as returnLoanInFirebase, getMemberLoans } from "../services/loanService";
-import { getAllMembers, addMember as addMemberToFirebase, updateMember as updateMemberInFirebase, deleteMember as deleteMemberFromFirebase, suspendMember as suspendMemberInFirebase, reinstateMember as reinstateMemberInFirebase } from "../services/memberService";
+import { getAllMembers, addMember as addMemberToFirebase, deleteMember as deleteMemberFromFirebase, suspendMember as suspendMemberInFirebase, reinstateMember as reinstateMemberInFirebase } from "../services/memberService";
 import {
   getAllBorrowRequests,
   getMemberBorrowRequests,
   createBorrowRequest,
   updateBorrowRequestStatus,
-  deleteBorrowRequest as deleteBorrowRequestFromFirebase,
   getAllReservations,
   getMemberReservations,
   createReservation,
   updateReservationStatus,
-  deleteReservation as deleteReservationFromFirebase,
   approveReservation,
 } from "../services/requestService";
 import { getUserNotifications, getLibrarianNotifications, createNotification, markAllNotificationsAsRead, markNotificationAsRead } from "../services/notificationService";
@@ -4173,7 +4173,7 @@ export default function App({ currentUser }: AppProps) {
   useEffect(() => {
     const loadData = async () => {
       try {
-        console.log("📊 Loading data for user:", currentUser.email, "role:", currentUser.role);
+        // Loading data for current user
         const isAdminOrLibrarian = currentUser.role === 'admin' || currentUser.role === 'librarian';
         
         // Always load books (everyone can see books)

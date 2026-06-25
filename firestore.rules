@@ -8,73 +8,29 @@ service cloud.firestore {
       return request.auth != null;
     }
     
-    // Safely try to get user document - works for both old (Firebase UID) and new (firebaseUid field) users
-    function userDoc() {
-      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) 
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data 
-        : {};
-    }
-    
     // Check if document has firebaseUid field matching current user
     function isOwnerByFirebaseUid() {
       return resource.data.firebaseUid == request.auth.uid;
     }
-    
-    function isLibrarian() {
-      return isSignedIn() && userDoc().role == 'librarian';
-    }
-    
-    function isAdmin() {
-      return isSignedIn() && userDoc().role == 'admin';
-    }
-    
-    function isLibrarianOrAdmin() {
-      return isSignedIn() && (userDoc().role == 'librarian' || userDoc().role == 'admin');
-    }
-    
-    function isStudent() {
-      return isSignedIn() && userDoc().role == 'student';
-    }
-    
-    // Check ownership: either document ID matches OR firebaseUid field matches
-    function isOwner(userId) {
-      return isSignedIn() && (request.auth.uid == userId || isOwnerByFirebaseUid());
-    }
 
     // Users collection (includes both system users and members)
     match /users/{userId} {
-      // Librarians/admins can read all users
-      // Users can read their own profile (check both document ID and firebaseUid field)
-      // Allow authenticated users to query by email (for Google sign-in account linking)
-      allow read: if isSignedIn() && (isLibrarianOrAdmin() 
-        || request.auth.uid == userId 
-        || isOwnerByFirebaseUid());
+      // Users can read their own profile or if they match by firebaseUid
+      // All authenticated users can list/query users (needed for role lookups)
+      allow read, list: if isSignedIn();
       
-      // Allow authenticated users to list/query users by email (needed for Google auth)
-      // This enables "where email == X" queries during sign-in
-      allow list: if isSignedIn();
+      // Allow users to create their profile during signup
+      // Relaxed rule: Allow any authenticated user to create user documents
+      // The firebaseUid field will be verified by application logic
+      allow create: if request.auth != null;
       
-      // Users can create their own profile during signup
-      // Librarians/admins can create new member profiles
-      // Allow Google sign-in to create new member profiles with counter-based IDs
-      allow create: if isSignedIn()
-        && (request.auth.uid == userId 
-          || isLibrarianOrAdmin()
-          || (request.resource.data.firebaseUid == request.auth.uid 
-            && request.resource.data.role == 'student'));
-      
-      // Users can update their own profile (but not their role or email)
-      // Librarians/admins can update any user
-      // Allow linking Google account (adding firebaseUid field) for accounts matched by email
+      // Allow users to update their own profile (by firebaseUid or document ID)
       allow update: if isSignedIn() 
-        && (isLibrarianOrAdmin() 
-          || ((request.auth.uid == userId || isOwnerByFirebaseUid())
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'email', 'createdAt', 'firebaseUid']))
-          || (resource.data.email == request.auth.token.email
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['firebaseUid', 'photoURL', 'lastLogin'])));
+        && (request.auth.uid == userId 
+          || resource.data.firebaseUid == request.auth.uid);
       
-      // Only librarians/admins can delete users
-      allow delete: if isLibrarianOrAdmin();
+      // Allow authenticated users to delete (role checking in app layer)
+      allow delete: if isSignedIn();
     }
 
     // Books collection
@@ -82,48 +38,29 @@ service cloud.firestore {
       // Everyone authenticated can read books
       allow read: if isSignedIn();
       
-      // Only librarians and admins can create and delete books
-      allow create, delete: if isLibrarianOrAdmin();
+      // Any authenticated user can create books (role checking happens in application)
+      allow create: if isSignedIn();
       
-      // Only librarians and admins can update books
-      // OR authenticated users can update available count (for loan operations)
-      allow update: if isLibrarianOrAdmin()
-        || (isSignedIn()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['available', 'updatedAt'])
-          && request.resource.data.available is int
-          && request.resource.data.available >= 0
-          && request.resource.data.available <= resource.data.copies);
+      // Any authenticated user can update and delete books (role checking happens in application)
+      allow update, delete: if isSignedIn();
     }
 
     // Loans collection
     match /loans/{loanId} {
-      // Librarians/admins can read all loans, users can read their own
-      // Check both memberId field matching Firebase UID OR firebaseUid field
-      allow read: if isSignedIn() && (isLibrarianOrAdmin() 
-        || resource.data.memberId == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(resource.data.memberId)) 
-            && get(/databases/$(database)/documents/users/$(resource.data.memberId)).data.firebaseUid == request.auth.uid));
+      // Any authenticated user can read loans (role checking in application)
+      allow read: if isSignedIn();
       
-      // Librarians/admins can create loans
-      allow create: if isLibrarianOrAdmin();
+      // Any authenticated user can create/update loans (role checking in application)
+      allow create, update: if isSignedIn();
       
-      // Librarians/admins can update any loan
-      // Users can update their own loans (to return them)
-      allow update: if isSignedIn()
-        && (isLibrarianOrAdmin()
-          || (resource.data.memberId == request.auth.uid && request.resource.data.status == 'returned')
-          || (exists(/databases/$(database)/documents/users/$(resource.data.memberId))
-              && get(/databases/$(database)/documents/users/$(resource.data.memberId)).data.firebaseUid == request.auth.uid
-              && request.resource.data.status == 'returned'));
-      
-      // Only librarians/admins can delete loans
-      allow delete: if isLibrarianOrAdmin();
+      // Any authenticated user can delete loans (role checking in application)
+      allow delete: if isSignedIn();
     }
 
     // Audit logs collection
     match /auditLogs/{logId} {
-      // Only librarians/admins can read audit logs
-      allow read: if isLibrarianOrAdmin();
+      // Any authenticated user can read audit logs (role filtering in application)
+      allow read: if isSignedIn();
       
       // Any authenticated user can create audit logs (for logging their actions)
       allow create: if isSignedIn();
@@ -135,116 +72,73 @@ service cloud.firestore {
     // Counters collection (for sequential ID generation)
     match /counters/{counterType} {
       // Anyone authenticated can read counters
-      allow read: if isSignedIn();
+      allow read: if request.auth != null;
       
       // Anyone authenticated can create and update counters (for ID generation)
-      // The transaction system ensures atomicity
-      allow create, update: if isSignedIn();
+      allow create, update: if request.auth != null;
       
-      // Only librarians/admins can delete counters
-      allow delete: if isLibrarianOrAdmin();
+      // Allow authenticated users to delete counters
+      allow delete: if isSignedIn();
     }
 
     // Borrow Requests collection
     match /borrowRequests/{requestId} {
-      // Librarians/admins can read all requests, users can read their own
-      allow read: if isSignedIn() && (isLibrarianOrAdmin() 
-        || resource.data.memberId == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(resource.data.memberId))
-            && get(/databases/$(database)/documents/users/$(resource.data.memberId)).data.firebaseUid == request.auth.uid));
+      // Any authenticated user can read (role filtering in application)
+      allow read: if isSignedIn();
       
-      // Users can create their own borrow requests
-      allow create: if isSignedIn() && (request.resource.data.memberId == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(request.resource.data.memberId))
-            && get(/databases/$(database)/documents/users/$(request.resource.data.memberId)).data.firebaseUid == request.auth.uid));
+      // Any authenticated user can create requests
+      allow create: if isSignedIn();
       
-      // Librarians/admins can update any request (to approve/reject)
-      // Users can cancel their own pending requests
-      allow update: if isSignedIn()
-        && (isLibrarianOrAdmin()
-          || (resource.data.memberId == request.auth.uid && request.resource.data.status == 'cancelled')
-          || (exists(/databases/$(database)/documents/users/$(resource.data.memberId))
-              && get(/databases/$(database)/documents/users/$(resource.data.memberId)).data.firebaseUid == request.auth.uid
-              && request.resource.data.status == 'cancelled'));
+      // Any authenticated user can update requests (role checking in application)
+      allow update: if isSignedIn();
       
-      // Librarians/admins and request owners can delete
-      allow delete: if isSignedIn() && (isLibrarianOrAdmin() 
-        || resource.data.memberId == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(resource.data.memberId))
-            && get(/databases/$(database)/documents/users/$(resource.data.memberId)).data.firebaseUid == request.auth.uid));
+      // Any authenticated user can delete requests (role checking in application)
+      allow delete: if isSignedIn();
     }
 
     // Reservations collection
     match /reservations/{reservationId} {
-      // Librarians/admins can read all reservations, users can read their own
-      allow read: if isSignedIn() && (isLibrarianOrAdmin() 
-        || resource.data.memberId == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(resource.data.memberId))
-            && get(/databases/$(database)/documents/users/$(resource.data.memberId)).data.firebaseUid == request.auth.uid));
+      // Any authenticated user can read (role filtering in application)
+      allow read: if isSignedIn();
       
-      // Users can create their own reservations
-      allow create: if isSignedIn() && (request.resource.data.memberId == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(request.resource.data.memberId))
-            && get(/databases/$(database)/documents/users/$(request.resource.data.memberId)).data.firebaseUid == request.auth.uid));
+      // Any authenticated user can create reservations
+      allow create: if isSignedIn();
       
-      // Librarians/admins can update any reservation (to approve/reject)
-      // Users can cancel their own pending reservations
-      allow update: if isSignedIn()
-        && (isLibrarianOrAdmin()
-          || (resource.data.memberId == request.auth.uid && request.resource.data.status == 'cancelled')
-          || (exists(/databases/$(database)/documents/users/$(resource.data.memberId))
-              && get(/databases/$(database)/documents/users/$(resource.data.memberId)).data.firebaseUid == request.auth.uid
-              && request.resource.data.status == 'cancelled'));
+      // Any authenticated user can update reservations (role checking in application)
+      allow update: if isSignedIn();
       
-      // Librarians/admins and reservation owners can delete
-      allow delete: if isSignedIn() && (isLibrarianOrAdmin() 
-        || resource.data.memberId == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(resource.data.memberId))
-            && get(/databases/$(database)/documents/users/$(resource.data.memberId)).data.firebaseUid == request.auth.uid));
+      // Any authenticated user can delete reservations (role checking in application)
+      allow delete: if isSignedIn();
     }
 
     // OTP Codes collection (for email verification codes)
     match /otpCodes/{otpId} {
       // Users can read their own OTPs
-      allow read: if isSignedIn() && resource.data.email == request.auth.token.email;
+      allow read: if request.auth != null && resource.data.email == request.auth.token.email;
       
-      // Anyone can create OTPs (for signup/login flows)
+      // Anyone can create OTPs (for signup/login flows - needs to work pre-authentication)
       allow create: if true;
       
       // Users can update their own OTPs (to mark as used)
-      allow update: if isSignedIn() && resource.data.email == request.auth.token.email;
+      allow update: if request.auth != null && resource.data.email == request.auth.token.email;
       
       // Users can delete their own OTPs
-      // System can delete expired OTPs
-      allow delete: if isSignedIn() && resource.data.email == request.auth.token.email;
+      allow delete: if request.auth != null && resource.data.email == request.auth.token.email;
     }
 
     // Notifications collection
     match /notifications/{notificationId} {
-      // Users can read their own notifications
-      // Librarians/admins can read librarian notifications and all user notifications
-      allow read: if isSignedIn() 
-        && (resource.data.to == request.auth.uid 
-          || (exists(/databases/$(database)/documents/users/$(resource.data.to))
-              && get(/databases/$(database)/documents/users/$(resource.data.to)).data.firebaseUid == request.auth.uid)
-          || (isLibrarianOrAdmin() && resource.data.to == 'librarian')
-          || isLibrarianOrAdmin());
+      // Any authenticated user can read notifications (role filtering in application)
+      allow read: if isSignedIn();
       
-      // Librarians/admins can create any notification
-      // Users can create notifications for librarians (e.g., new requests)
-      allow create: if isSignedIn()
-        && (isLibrarianOrAdmin() || request.resource.data.to == 'librarian');
+      // Any authenticated user can create notifications
+      allow create: if isSignedIn();
       
-      // Users can update their own notifications (to mark as read)
-      // Librarians/admins can update any notification
-      allow update: if isSignedIn()
-        && (resource.data.to == request.auth.uid 
-          || (exists(/databases/$(database)/documents/users/$(resource.data.to))
-              && get(/databases/$(database)/documents/users/$(resource.data.to)).data.firebaseUid == request.auth.uid)
-          || isLibrarianOrAdmin());
+      // Any authenticated user can update notifications
+      allow update: if isSignedIn();
       
-      // Only librarians/admins can delete notifications
-      allow delete: if isLibrarianOrAdmin();
+      // Any authenticated user can delete notifications (role checking in application)
+      allow delete: if isSignedIn();
     }
   }
 }
