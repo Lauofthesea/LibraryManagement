@@ -2175,7 +2175,7 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
   onDeleteBook: (book: Book) => void;
 }) {
   const [genreFilter, setGenreFilter] = useState("All");
-  const [sortBy, setSortBy] = useState<"title" | "dateAdded">("dateAdded");
+  const [sortBy, setSortBy] = useState<"newest" | "oldest" | "title">("newest");
   const [showFilter, setShowFilter] = useState(false);
   const [showSort, setShowSort] = useState(false);
   const filterRef = useRef<HTMLDivElement>(null);
@@ -2218,11 +2218,16 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
   
   // Sort books
   const sorted = [...filtered].sort((a, b) => {
-    if (sortBy === "dateAdded") {
+    if (sortBy === "newest") {
       // Newest first - parse the book ID to get the number (LB-051, LB-052, etc.)
       const aNum = parseInt(a.id.replace(/\D/g, '')) || 0;
       const bNum = parseInt(b.id.replace(/\D/g, '')) || 0;
       return bNum - aNum; // Descending (newest first)
+    } else if (sortBy === "oldest") {
+      // Oldest first
+      const aNum = parseInt(a.id.replace(/\D/g, '')) || 0;
+      const bNum = parseInt(b.id.replace(/\D/g, '')) || 0;
+      return aNum - bNum; // Ascending (oldest first)
     } else {
       // Sort by title alphabetically
       return a.title.localeCompare(b.title);
@@ -2240,11 +2245,12 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
           {/* Sort Dropdown */}
           <div className="relative" ref={sortRef}>
             <button onClick={() => setShowSort(v => !v)} className={`flex items-center gap-2 px-3 py-2 rounded border border-border text-sm transition-colors ${showSort ? "bg-primary text-primary-foreground" : "bg-card hover:bg-secondary"}`}>
-              <BarChart2 size={14} /> Sort: {sortBy === "dateAdded" ? "Newest" : "A-Z"}
+              <BarChart2 size={14} /> Sort: {sortBy === "newest" ? "Newest" : sortBy === "oldest" ? "Oldest" : "A-Z"}
             </button>
             {showSort && (
               <div className="absolute top-full right-0 mt-1 bg-card border border-border rounded-lg shadow-lg py-1 z-20 min-w-36">
-                <button onClick={() => { setSortBy("dateAdded"); setShowSort(false); }} className={`w-full text-left px-4 py-2 text-sm transition-colors ${sortBy === "dateAdded" ? "text-primary font-medium" : "text-foreground hover:bg-secondary"}`}>Newest First</button>
+                <button onClick={() => { setSortBy("newest"); setShowSort(false); }} className={`w-full text-left px-4 py-2 text-sm transition-colors ${sortBy === "newest" ? "text-primary font-medium" : "text-foreground hover:bg-secondary"}`}>Newest First</button>
+                <button onClick={() => { setSortBy("oldest"); setShowSort(false); }} className={`w-full text-left px-4 py-2 text-sm transition-colors ${sortBy === "oldest" ? "text-primary font-medium" : "text-foreground hover:bg-secondary"}`}>Oldest First</button>
                 <button onClick={() => { setSortBy("title"); setShowSort(false); }} className={`w-full text-left px-4 py-2 text-sm transition-colors ${sortBy === "title" ? "text-primary font-medium" : "text-foreground hover:bg-secondary"}`}>Title (A-Z)</button>
               </div>
             )}
@@ -2283,9 +2289,6 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
                 <td className="px-4 py-3.5">
                   <div className="flex flex-col">
                     <span className="font-medium text-foreground">{book.title}</span>
-                    {sortBy === "dateAdded" && (
-                      <span className="text-xs text-muted-foreground font-mono mt-0.5">Added recently</span>
-                    )}
                   </div>
                 </td>
                 <td className="px-4 py-3.5 text-muted-foreground hidden md:table-cell">{book.author}</td>
@@ -2409,8 +2412,8 @@ function AdminLoansView({ search, loans, books, reservations, onIssueLoan, onRet
               <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Member</th>
               <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden md:table-cell">Book</th>
               <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Due</th>
-              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Status</th>
-              <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Queue</th>
+              <th className="text-center px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Status</th>
+              <th className="text-center px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Action</th>
               <th className="px-4 py-3"></th>
             </tr></thead>
             <tbody>
@@ -2422,12 +2425,12 @@ function AdminLoansView({ search, loans, books, reservations, onIssueLoan, onRet
                     <td className="px-4 py-3.5"><div className="font-medium text-foreground">{loan.member}</div></td>
                     <td className="px-4 py-3.5 text-muted-foreground hidden md:table-cell">{loan.book}</td>
                     <td className="px-4 py-3.5 font-mono text-xs text-foreground hidden lg:table-cell">{formatDate(parseDate(loan.due))}</td>
-                    <td className="px-4 py-3.5"><StatusBadge status={loan.status} /></td>
-                    <td className="px-4 py-3.5 hidden lg:table-cell">
+                    <td className="px-4 py-3.5 text-center"><StatusBadge status={loan.status} /></td>
+                    <td className="px-4 py-3.5 text-center hidden lg:table-cell">
                       {waiters > 0 && <span className="text-xs font-mono text-amber-700 bg-amber-100 px-2 py-0.5 rounded">{waiters} waiting</span>}
                     </td>
-                    <td className="px-4 py-3.5">
-                      <div className="flex flex-col gap-2 items-end">
+                    <td className="px-4 py-3.5 text-center">
+                      <div className="flex flex-col gap-2 items-center justify-center">
                         {loan.returnRequested ? (
                           <button onClick={() => setConfirmReturn(loan)} className="flex items-center gap-1 text-xs text-emerald-700 hover:text-emerald-900 bg-emerald-100 hover:bg-emerald-200 px-3 py-1.5 rounded transition-colors font-medium">
                             <RotateCcw size={12} /> Confirm Received
@@ -4475,6 +4478,7 @@ function MemberBrowse({ books, search, setSearch, onSelectBook, myRequests, myRe
 }) {
   const [genre, setGenre] = useState("All");
   const [availability, setAvailability] = useState<"all" | "available">("all");
+  const [sortBy, setSortBy] = useState<"newest" | "oldest" | "title">("newest");
   
   // Extract all unique genres from books (split multi-genre books)
   const allGenres = Array.from(
@@ -4504,6 +4508,21 @@ function MemberBrowse({ books, search, setSearch, onSelectBook, myRequests, myRe
     const matchAvail = availability === "all" || b.available > 0;
     return matchSearch && matchGenre && matchAvail;
   });
+  
+  // Sort books
+  const sorted = [...filtered].sort((a, b) => {
+    if (sortBy === "newest") {
+      const aNum = parseInt(a.id.replace(/\D/g, '')) || 0;
+      const bNum = parseInt(b.id.replace(/\D/g, '')) || 0;
+      return bNum - aNum; // Descending (newest first)
+    } else if (sortBy === "oldest") {
+      const aNum = parseInt(a.id.replace(/\D/g, '')) || 0;
+      const bNum = parseInt(b.id.replace(/\D/g, '')) || 0;
+      return aNum - bNum; // Ascending (oldest first)
+    } else {
+      return a.title.localeCompare(b.title); // A-Z
+    }
+  });
 
   const getBookState = (bookId: string) => {
     const req = myRequests.find(r => r.bookId === bookId && (r.status === "pending" || r.status === "accepted"));
@@ -4523,6 +4542,16 @@ function MemberBrowse({ books, search, setSearch, onSelectBook, myRequests, myRe
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex gap-2 flex-wrap">
           <select 
+            value={sortBy} 
+            onChange={e => setSortBy(e.target.value as "newest" | "oldest" | "title")} 
+            className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
+            style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23666' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E\")" }}
+          >
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+            <option value="title">Title A-Z</option>
+          </select>
+          <select 
             value={genre} 
             onChange={e => setGenre(e.target.value)} 
             className="px-3 py-1.5 pr-8 rounded border border-border bg-card text-xs font-mono text-foreground appearance-none bg-[length:12px_12px] bg-[position:calc(100%-8px)_center] bg-no-repeat"
@@ -4537,9 +4566,9 @@ function MemberBrowse({ books, search, setSearch, onSelectBook, myRequests, myRe
         </div>
       </div>
 
-      <p className="text-xs font-mono text-muted-foreground">{filtered.length} result{filtered.length !== 1 ? "s" : ""}</p>
+      <p className="text-xs font-mono text-muted-foreground">{sorted.length} result{sorted.length !== 1 ? "s" : ""}</p>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5">
-        {filtered.map(book => {
+        {sorted.map(book => {
           const state = getBookState(book.id);
           return (
             <div key={book.id} className="group flex flex-col gap-3 cursor-pointer" onClick={() => onSelectBook(book)}>
