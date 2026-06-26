@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { BookOpen, AlertCircle, Loader2, Mail, Info, Clock, Eye, EyeOff } from "lucide-react";
+import { BookOpen, AlertCircle, Loader2, Mail, Info, Clock, Eye, EyeOff, CheckCircle2 } from "lucide-react";
 import { signIn } from "../../services/authService";
 import { signInWithGoogle } from "../../services/googleAuthService";
 import { sendOTPToEmail, verifyOTP, resendOTP } from "../../services/otpService";
@@ -35,6 +35,34 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
   const [otpLoading, setOtpLoading] = useState(false);
   const [pendingUser, setPendingUser] = useState<User | null>(null);
   const [resendCountdown, setResendCountdown] = useState(0);
+  const [successMessage, setSuccessMessage] = useState("");
+
+  // Check for librarian creation success message on mount
+  useEffect(() => {
+    const librarianCreated = sessionStorage.getItem('librarianCreated');
+    if (librarianCreated) {
+      try {
+        const data = JSON.parse(librarianCreated);
+        // Show message for 30 seconds or if timestamp is less than 1 minute old
+        if (Date.now() - data.timestamp < 60000) {
+          setSuccessMessage(
+            `Librarian account created successfully.\n\n` +
+            `Email: ${data.email}\n` +
+            `Name: ${data.name}\n\n` +
+            `You were signed out. Please sign back in to continue.`
+          );
+          // Clear after showing
+          setTimeout(() => {
+            sessionStorage.removeItem('librarianCreated');
+          }, 30000);
+        } else {
+          sessionStorage.removeItem('librarianCreated');
+        }
+      } catch (e) {
+        sessionStorage.removeItem('librarianCreated');
+      }
+    }
+  }, []);
 
   const reset = () => {
     setEmail("");
@@ -237,9 +265,7 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
               <Clock size={14} className="text-primary" />
               <span>Code expires in 10 minutes</span>
             </p>
-            <p className="text-xs text-muted-foreground/70 mt-2">
-              For demo: Check browser console for the OTP code
-            </p>
+            
           </div>
         </div>
       </div>
@@ -259,6 +285,23 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
         </div>
 
         <form onSubmit={handleSubmit} className="bg-card border border-border rounded-xl p-6 flex flex-col gap-4 shadow-sm">
+          {/* Success message for librarian creation */}
+          {successMessage && (
+            <div className="flex items-start gap-2 p-4 rounded bg-green-50 border border-green-200">
+              <CheckCircle2 size={16} className="text-green-600 mt-0.5 shrink-0" />
+              <div className="flex-1">
+                <p className="text-xs text-green-800 whitespace-pre-line">{successMessage}</p>
+                <button 
+                  type="button"
+                  onClick={() => setSuccessMessage("")}
+                  className="text-xs text-green-600 hover:text-green-700 mt-2 underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+          
           <Field label="Email Address">
             <input
               className={inputCls}
@@ -362,9 +405,6 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
         <div className="space-y-2 text-center text-sm text-muted-foreground mt-6">
           <p>
             Don't have an account? <button onClick={() => window.location.href = '/signup'} className="text-foreground font-semibold hover:text-primary transition-colors">Sign up</button>
-          </p>
-          <p>
-            Need a librarian account? <button onClick={() => window.location.href = '/librarian-signup'} className="text-foreground font-semibold hover:text-primary transition-colors">Create one</button>
           </p>
         </div>
       </div>

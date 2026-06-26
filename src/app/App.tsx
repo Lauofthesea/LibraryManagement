@@ -6,14 +6,14 @@ import {
   Ban, MoreHorizontal, Mail, Calendar, BookCopy, ShieldOff,
   ShieldCheck, Settings, Bookmark, History, ChevronRight,
   Send, Check, Package, BellRing, Info, Phone, Upload,
-  Sun, Moon, Edit, Eye, EyeOff,
+  Sun, Moon, Edit, Eye, EyeOff, Lock,
 } from "lucide-react";
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line,
 } from "recharts";
 import { auth, db } from "../firebase/config";
 import { doc, updateDoc } from "firebase/firestore";
-import { changePassword, getCurrentUserProfile } from "../services/authService";
+import { changePassword, getCurrentUserProfile, signIn, createLibrarianAccountByAdmin } from "../services/authService";
 import { signInWithGoogle } from "../services/googleAuthService";
 import { sendOTPToEmail, verifyOTP, resendOTP } from "../services/otpService";
 import { getAllBooks, addBook as addBookToFirebase, updateBook as updateBookInFirebase, deleteBook as deleteBookFromFirebase } from "../services/bookService";
@@ -406,6 +406,230 @@ function RejectRequestModal({
             className="flex-1 px-4 py-2 rounded bg-destructive text-destructive-foreground text-sm hover:opacity-90 transition-opacity font-medium"
           >
             Reject {type === "request" ? "Request" : "Reservation"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ── Create Librarian Account Modal ────────────────────────────
+function CreateLibrarianAccountModal({ onClose, onConfirm }: {
+  onClose: () => void;
+  onConfirm: (email: string, name: string, password: string) => Promise<void>;
+}) {
+  const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState(false);
+
+  const validateInputs = (): boolean => {
+    if (!email.trim()) {
+      setError("Email is required");
+      return false;
+    }
+    if (!name.trim()) {
+      setError("Display name is required");
+      return false;
+    }
+    if (!password) {
+      setError("Password is required");
+      return false;
+    }
+    if (password.length < 12) {
+      setError("Password must be at least 12 characters");
+      return false;
+    }
+    if (!/[A-Z]/.test(password)) {
+      setError("Password must contain at least one uppercase letter");
+      return false;
+    }
+    if (!/[a-z]/.test(password)) {
+      setError("Password must contain at least one lowercase letter");
+      return false;
+    }
+    if (!/[0-9]/.test(password)) {
+      setError("Password must contain at least one number");
+      return false;
+    }
+    if (!/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password)) {
+      setError("Password must contain at least one special character");
+      return false;
+    }
+    if (password !== confirmPassword) {
+      setError("Passwords do not match");
+      return false;
+    }
+    return true;
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+
+    if (!validateInputs()) {
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      await onConfirm(email.trim(), name.trim(), password);
+      setSuccess(true);
+      setTimeout(() => {
+        onClose();
+      }, 1500);
+    } catch (err: any) {
+      setError(err.message || "Failed to create librarian account");
+    }
+
+    setLoading(false);
+  };
+
+  return (
+    <Modal title="Create New Librarian Account" onClose={onClose} size="lg">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+        {/* Email */}
+        <Field label="Email Address">
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => { setEmail(e.target.value); setError(""); }}
+            placeholder="librarian@example.com"
+            disabled={loading || success}
+            className={inputCls}
+            autoFocus
+            required
+          />
+        </Field>
+
+        {/* Display Name */}
+        <Field label="Display Name">
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => { setName(e.target.value); setError(""); }}
+            placeholder="Full Name"
+            disabled={loading || success}
+            className={inputCls}
+            required
+          />
+        </Field>
+
+        <div className="border-t border-border my-2" />
+
+        {/* Password */}
+        <Field label="Password">
+          <div className="relative">
+            <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type={showPassword ? "text" : "password"}
+              value={password}
+              onChange={(e) => { setPassword(e.target.value); setError(""); }}
+              placeholder="Min 12 chars, A-Z, a-z, 0-9, !@#..."
+              disabled={loading || success}
+              className="w-full pl-10 pr-10 py-2 bg-background text-foreground border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-primary [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword(!showPassword)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+        </Field>
+
+        {/* Confirm Password */}
+        <Field label="Confirm Password">
+          <div className="relative">
+            <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type={showConfirm ? "text" : "password"}
+              value={confirmPassword}
+              onChange={(e) => { setConfirmPassword(e.target.value); setError(""); }}
+              placeholder="Confirm your password"
+              disabled={loading || success}
+              className="w-full pl-10 pr-10 py-2 bg-background text-foreground border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-primary [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowConfirm(!showConfirm)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              {showConfirm ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
+        </Field>
+
+        {/* Password requirements */}
+        <div className="bg-secondary/50 rounded-md p-3 text-xs text-muted-foreground">
+          <p className="font-medium mb-2">Password Requirements (ISO 27001):</p>
+          <ul className="space-y-1">
+            <li className={password.length >= 12 ? "text-green-600" : ""}>
+              {password.length >= 12 ? "✓" : "○"} At least 12 characters
+            </li>
+            <li className={/[A-Z]/.test(password) ? "text-green-600" : ""}>
+              {/[A-Z]/.test(password) ? "✓" : "○"} One uppercase letter (A-Z)
+            </li>
+            <li className={/[a-z]/.test(password) ? "text-green-600" : ""}>
+              {/[a-z]/.test(password) ? "✓" : "○"} One lowercase letter (a-z)
+            </li>
+            <li className={/[0-9]/.test(password) ? "text-green-600" : ""}>
+              {/[0-9]/.test(password) ? "✓" : "○"} One number (0-9)
+            </li>
+            <li className={/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password) ? "text-green-600" : ""}>
+              {/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password) ? "✓" : "○"} One special character (!@#$%...)
+            </li>
+            <li className={password && confirmPassword && password === confirmPassword ? "text-green-600" : ""}>
+              {password && confirmPassword && password === confirmPassword ? "✓" : "○"} Passwords match
+            </li>
+          </ul>
+        </div>
+
+        {/* Error message */}
+        {error && (
+          <div className="bg-destructive/10 border border-destructive/20 rounded-md p-3 text-xs text-destructive">
+            {error}
+          </div>
+        )}
+
+        {/* Success message */}
+        {success && (
+          <div className="bg-green-100 border border-green-200 rounded-md p-3 text-xs text-green-700 flex items-center gap-2">
+            <CheckCircle2 size={14} /> Librarian account created successfully!
+          </div>
+        )}
+
+        {/* Security note */}
+        <div className="bg-blue-50 border border-blue-200 rounded-md p-3 text-xs text-blue-800">
+          <p className="font-medium mb-1">Security Note:</p>
+          <p>Please securely communicate the login credentials to the new librarian through a secure channel (in person, encrypted message, etc.). Do not share passwords via plain email or SMS.</p>
+        </div>
+
+        {/* Buttons */}
+        <div className="flex gap-3 pt-2">
+          <button 
+            type="button" 
+            onClick={onClose} 
+            disabled={loading || success}
+            className="flex-1 px-4 py-2 rounded border border-border text-sm hover:bg-secondary transition-colors disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button 
+            type="submit" 
+            disabled={loading || success || !email.trim() || !name.trim() || !password || !confirmPassword}
+            className="flex-1 px-4 py-2 rounded bg-primary text-primary-foreground text-sm hover:opacity-90 transition-opacity font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {loading ? "Creating..." : success ? "Created!" : "Create Account"}
           </button>
         </div>
       </form>
@@ -2071,7 +2295,7 @@ function AdminMembersView({ search, members, loans, onSuspend, onDelete }: {
               <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden md:table-cell">Email</th>
               <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Phone</th>
               <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground hidden lg:table-cell">Joined</th>
-              <th className="text-center px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Loans</th>
+              <th className="text-center px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Times Borrowed</th>
               <th className="text-left px-4 py-3 text-xs font-mono uppercase tracking-wider text-muted-foreground">Status</th>
               <th className="px-4 py-3 w-10"></th>
             </tr></thead>
@@ -2387,7 +2611,7 @@ function AdminRequestsView({ borrowRequests, reservations, loans, books, onAccep
   );
 }
 
-function AdminReportsView({ loans, books, members }: { loans: Loan[]; books: Book[]; members: Member[] }) {
+function AdminReportsView({ loans, books, members, onCreateLibrarian }: { loans: Loan[]; books: Book[]; members: Member[]; onCreateLibrarian?: () => void }) {
   // Calculate real data from loans
   const calculateMonthlyStats = () => {
     const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -2583,14 +2807,19 @@ function AdminReportsView({ loans, books, members }: { loans: Loan[]; books: Boo
           <h2 className="text-2xl" style={{ fontFamily: "'Crimson Pro', serif" }}>Reports</h2>
           <p className="text-sm text-muted-foreground mt-0.5">Library Statistics - {new Date().getFullYear()}</p>
         </div>
-        <button onClick={exportCSV} className="flex items-center gap-2 px-3 py-2 rounded border border-border bg-card text-sm hover:bg-secondary transition-colors">
-          <Download size={14} /> Export CSV
-        </button>
+        <div className="flex gap-2">
+          <button onClick={onCreateLibrarian} className="flex items-center gap-2 px-3 py-2 rounded bg-primary text-primary-foreground text-sm hover:opacity-90 transition-colors">
+            <Plus size={14} /> Create New Librarian
+          </button>
+          <button onClick={exportCSV} className="flex items-center gap-2 px-3 py-2 rounded border border-border bg-card text-sm hover:bg-secondary transition-colors">
+            <Download size={14} /> Export CSV
+          </button>
+        </div>
       </div>
       
       {/* Summary Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Total Loans" value={totalLoans} icon={BookMarked} />
+        <StatCard label="Total Books Borrowed" value={totalLoans} icon={BookMarked} />
         <StatCard label="Active" value={activeLoans} icon={Clock} accent />
         <StatCard label="Overdue" value={overdueLoans} sub={`${overdueRate}% rate`} icon={AlertCircle} />
         <StatCard label="Avg Duration" value={`${avgDuration}d`} sub="per loan" icon={RotateCcw} />
@@ -2598,11 +2827,11 @@ function AdminReportsView({ loans, books, members }: { loans: Loan[]; books: Boo
       
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-card border border-border rounded-lg p-5">
-          <p className="text-sm font-medium mb-1">Loans by Month</p>
+          <p className="text-sm font-medium mb-1">Borrows by Month</p>
           <p className="text-xs text-muted-foreground mb-5">Issued vs. returned ({new Date().getFullYear()})</p>
           {totalLoans === 0 ? (
             <div className="h-[200px] flex items-center justify-center text-sm text-muted-foreground">
-              No loan data available
+              No borrow data available
             </div>
           ) : (
             <ResponsiveContainer width="100%" height={200}>
@@ -2684,11 +2913,11 @@ function AdminReportsView({ loans, books, members }: { loans: Loan[]; books: Boo
         </div>
         
         <div className="bg-card border border-border rounded-lg p-5 lg:col-span-2">
-          <p className="text-sm font-medium mb-1">Loan Trend</p>
-          <p className="text-xs text-muted-foreground mb-5">Issued loans per month ({new Date().getFullYear()})</p>
+          <p className="text-sm font-medium mb-1">Library Trend</p>
+          <p className="text-xs text-muted-foreground mb-5">Issued borrows per month ({new Date().getFullYear()})</p>
           {totalLoans === 0 ? (
             <div className="h-[160px] flex items-center justify-center text-sm text-muted-foreground">
-              No loan data available
+              No borrow data available
             </div>
           ) : (
             <ResponsiveContainer width="100%" height={160}>
@@ -2734,7 +2963,7 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
 }) {
   const [view, setView] = useState<View>("catalog");
   const [search, setSearch] = useState("");
-  const [modal, setModal] = useState<"addBook" | "issueLoan" | "logout" | "settings" | null>(null);
+  const [modal, setModal] = useState<"addBook" | "issueLoan" | "logout" | "settings" | "createLibrarian" | null>(null);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [viewingBook, setViewingBook] = useState<Book | null>(null);
   const [deletingBook, setDeletingBook] = useState<Book | null>(null);
@@ -3072,6 +3301,33 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
     }
   };
 
+  const handleCreateLibrarian = async (email: string, name: string, password: string) => {
+    try {
+      // Use the new createLibrarianAccountByAdmin function
+      await createLibrarianAccountByAdmin(email, password, name);
+      
+      // Store ONLY the success message without password (security)
+      sessionStorage.setItem('librarianCreated', JSON.stringify({
+        email,
+        name,
+        timestamp: Date.now()
+      }));
+      
+      // Force a page reload to go back to login screen
+      window.location.reload();
+    } catch (error: any) {
+      console.error("Failed to create librarian:", error);
+      
+      // Check if it's an email exists error - if so, DON'T log out the admin
+      if (error.message?.startsWith("EMAIL_EXISTS:")) {
+        const cleanMessage = error.message.replace("EMAIL_EXISTS:", "");
+        throw new Error(cleanMessage);
+      }
+      
+      throw new Error(error.message || "Failed to create librarian account");
+    }
+  };
+
   const handleDeleteBook = async () => {
     if (!deletingBook) return;
     try {
@@ -3124,6 +3380,7 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       {modal === "issueLoan" && <IssueLoanModal books={books} members={members} onClose={closeModal} onAdd={handleIssueLoan} />}
       {modal === "logout" && <LogoutModal onClose={closeModal} onConfirm={() => { onLogout(); closeModal(); }} />}
       {modal === "settings" && <SettingsModal onClose={closeModal} darkMode={darkMode} setDarkMode={setDarkMode} currentName={currentUser.displayName} onSaveName={setAdminName} currentEmail={currentUser.email} currentPhone={currentUser.phone} currentPhotoURL={(currentUser as any).photoURL} signInMethod={currentUser.signInMethod} />}
+      {modal === "createLibrarian" && <CreateLibrarianAccountModal onClose={closeModal} onConfirm={handleCreateLibrarian} />}
 
       <aside className="w-60 shrink-0 flex flex-col bg-sidebar text-sidebar-foreground border-r border-sidebar-border">
         <div className="px-6 py-6 border-b border-sidebar-border">
@@ -3182,7 +3439,7 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
           {view === "loans" && <AdminLoansView search={search} loans={loans} books={books} reservations={reservations} onIssueLoan={() => setModal("issueLoan")} onReturn={handleReturn} onMarkOverdue={onMarkOverdue} onRefresh={handleRefresh} />}
           {view === "members" && <AdminMembersView search={search} members={members} loans={loans} onSuspend={handleSuspend} onDelete={handleDeleteMember} />}
           {view === "requests" && <AdminRequestsView borrowRequests={borrowRequests} reservations={reservations} loans={loans} books={books} onAcceptRequest={handleAcceptRequest} onRejectRequest={handleRejectRequest} onMarkClaimed={handleMarkClaimed} onCancelReservation={handleCancelReservation} onConfirmBorrowed={handleConfirmBorrowed} onApproveReservation={handleApproveReservation} onRejectReservation={handleRejectReservation} onRefresh={handleRefresh} />}
-          {view === "reports" && <AdminReportsView loans={loans} books={books} members={members} />}
+          {view === "reports" && <AdminReportsView loans={loans} books={books} members={members} onCreateLibrarian={() => setModal("createLibrarian")} />}
         </main>
       </div>
     </div>
@@ -4199,7 +4456,7 @@ function LoginScreen({ onLogin, members }: { onLogin: (role: Role, memberId?: st
     setLoading(true);
 
     try {
-      const result = await firebaseSignIn(email, pass, () => {
+      const result = await signIn(email, pass, () => {
         alert("Your session has expired. Please log in again.");
         auth.signOut();
       });
@@ -4348,9 +4605,7 @@ function LoginScreen({ onLogin, members }: { onLogin: (role: Role, memberId?: st
               <Clock size={14} className="text-primary" />
               <span>Code expires in 10 minutes</span>
             </p>
-            <p className="text-xs text-muted-foreground/70 mt-2">
-              For demo: Check browser console for the OTP code
-            </p>
+            
           </div>
         </div>
       </div>

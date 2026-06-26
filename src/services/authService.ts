@@ -289,6 +289,105 @@ export async function signUp(
 }
 
 /**
+ * Create a new librarian account by an admin WITHOUT permanently logging out the current admin
+ * Creates the account, then signs the new user out immediately and returns
+ */
+export async function createLibrarianAccountByAdmin(
+  email: string,
+  password: string,
+  displayName: string
+): Promise<{ success: boolean }> {
+  // Validate inputs
+  if (!validateEmail(email)) {
+    throw new Error("Invalid email format");
+  }
+
+  const passwordValidation = validatePassword(password);
+  if (!passwordValidation.valid) {
+    throw new Error(passwordValidation.message);
+  }
+
+  if (!displayName.trim()) {
+    throw new Error("Display name is required");
+  }
+
+  // Save current admin info BEFORE creating new user
+  const currentAdmin = auth.currentUser;
+  if (!currentAdmin) {
+    throw new Error("No authenticated admin user found");
+  }
+
+  const adminUid = currentAdmin.uid;
+  const adminEmail = currentAdmin.email;
+  const adminName = currentAdmin.displayName || "Admin";
+
+  try {
+    // Check if email already exists in Firestore first
+    const usersRef = collection(db, "users");
+    const emailQuery = query(usersRef, where("email", "==", email));
+    const existingUsers = await getDocs(emailQuery);
+    
+    if (!existingUsers.empty) {
+      throw new Error("EMAIL_EXISTS:An account with this email already exists. Please use a different email address.");
+    }
+
+    // Create the new librarian account (this will automatically sign them in)
+    const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+    const newLibrarianUser = userCredential.user;
+
+    // Create user profile in Firestore for the new librarian
+    await setDoc(doc(db, "users", newLibrarianUser.uid), {
+      uid: newLibrarianUser.uid,
+      email,
+      displayName: displayName.trim(),
+      role: "librarian" as UserRole,
+      firebaseUid: newLibrarianUser.uid,
+      signInMethod: "password",
+      mfaEnabled: true,
+      createdAt: serverTimestamp(),
+      lastLogin: serverTimestamp(),
+      createdBy: adminUid,
+      createdByName: adminName,
+    });
+
+    // Log audit event
+    await logAuditEvent({
+      userId: adminUid,
+      userName: adminName,
+      action: "create_librarian",
+      resourceType: "user",
+      details: { newLibrarianEmail: email, newLibrarianName: displayName },
+    });
+
+    // CRITICAL: Immediately sign out the newly created librarian
+    await signOut(auth);
+
+    // Return success - admin will need to sign back in
+    return { success: true };
+    
+  } catch (error: any) {
+    // Check if it's our custom error
+    if (error.message?.startsWith("EMAIL_EXISTS:")) {
+      throw error;
+    }
+    
+    // If there's an error during account creation, sign out to be safe
+    try {
+      await signOut(auth);
+    } catch (signOutError) {
+      console.error("Failed to sign out after error:", signOutError);
+    }
+    
+    // Handle Firebase auth errors
+    if (error.code === "auth/email-already-in-use") {
+      throw new Error("EMAIL_EXISTS:An account with this email already exists. Please use a different email address.");
+    }
+    
+    throw new Error(error.message || "Failed to create librarian account");
+  }
+}
+
+/**
  * Sign out
  */
 export async function signOutUser(): Promise<void> {
