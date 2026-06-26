@@ -37,13 +37,12 @@ export function LoginForm({ onSuccess, onSessionTimeout }: LoginFormProps) {
   const [resendCountdown, setResendCountdown] = useState(0);
   const [successMessage, setSuccessMessage] = useState("");
 
-  // Check for librarian creation success message on mount
   useEffect(() => {
     const librarianCreated = sessionStorage.getItem('librarianCreated');
     if (librarianCreated) {
       try {
         const data = JSON.parse(librarianCreated);
-        // Show message for 30 seconds or if timestamp is less than 1 minute old
+
         if (Date.now() - data.timestamp < 60000) {
           setSuccessMessage(
             `Librarian account created successfully.\n\n` +

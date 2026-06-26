@@ -1011,8 +1011,10 @@ function BookDetailModal({ book, memberId, borrowRequests, reservations, loans, 
         <div className="text-center">
           <h2 className="text-2xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>{book.title}</h2>
           <p className="text-muted-foreground mt-1">{book.author} · {book.year}</p>
-          <div className="flex items-center justify-center gap-2 mt-3">
-            <span className="px-2.5 py-1 rounded bg-secondary text-xs text-muted-foreground">{book.genre}</span>
+          <div className="flex items-center justify-center gap-2 mt-3 flex-wrap">
+            {book.genre.split(',').map((g, i) => (
+              <span key={i} className="px-2.5 py-1 rounded bg-secondary text-xs text-muted-foreground">{g.trim()}</span>
+            ))}
             <span className={`px-2.5 py-1 rounded text-xs font-mono font-medium ${book.available > 0 ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
               {book.available > 0 ? `${book.available} available` : "All copies out"}
             </span>
@@ -1207,49 +1209,86 @@ function AddBookModal({ onClose, onAdd, bookCount }: {
   onAdd: (b: Book) => Promise<boolean>;
   bookCount: number;
 }) {
-  const [form, setForm] = useState({ title: "", author: "", genre: "Fiction", year: "", copies: "", dewey: "", cover: "", synopsis: "" });
+  const [form, setForm] = useState({ title: "", author: "", year: "", copies: "", dewey: "", cover: "", synopsis: "" });
+  const [selectedGenres, setSelectedGenres] = useState<string[]>(["Fiction"]);
+  const [customGenre, setCustomGenre] = useState("");
+  const [showGenrePicker, setShowGenrePicker] = useState(false);
   const [coverPreview, setCoverPreview] = useState("/book-cover-placeholder.png");
-  const [coverFile, setCoverFile] = useState<File | null>(null); // Store the actual file
+  const [coverFile, setCoverFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
-  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
+  const genrePickerRef = useRef<HTMLDivElement>(null);
+  
+  useClickOutside(genrePickerRef, () => setShowGenrePicker(false));
+  
+  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm(f => ({ ...f, [k]: e.target.value }));
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      setCoverFile(file); // Store file for later upload
+      setCoverFile(file);
       const url = URL.createObjectURL(file);
       setCoverPreview(url);
-      setForm(f => ({ ...f, cover: "" })); // Clear URL input
+      setForm(f => ({ ...f, cover: "" }));
     }
   };
 
   const handleCoverUrl = (e: React.ChangeEvent<HTMLInputElement>) => {
     setForm(f => ({ ...f, cover: e.target.value }));
     setCoverPreview(e.target.value);
-    setCoverFile(null); // Clear file if user enters URL
+    setCoverFile(null);
+  };
+
+  const toggleGenre = (genre: string) => {
+    if (genre === "Other") {
+      // Don't toggle "Other", just let user type custom genre
+      return;
+    }
+    setSelectedGenres(prev => 
+      prev.includes(genre) 
+        ? prev.filter(g => g !== genre)
+        : [...prev, genre]
+    );
+  };
+
+  const addCustomGenre = () => {
+    if (customGenre.trim() && !selectedGenres.includes(customGenre.trim())) {
+      setSelectedGenres(prev => [...prev, customGenre.trim()]);
+      setCustomGenre("");
+    }
+  };
+
+  const removeGenre = (genre: string) => {
+    setSelectedGenres(prev => prev.filter(g => g !== genre));
   };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title || !form.author || !form.copies) return;
+    if (selectedGenres.length === 0) {
+      setError("Please select at least one genre");
+      return;
+    }
     setError("");
     setSubmitting(true);
     try {
-      // Generate book ID first (we need it for storage path)
       const bookId = `LB-0${51 + bookCount}`;
       
-      // Upload cover image if file was selected
-      let coverUrl = form.cover; // Use URL if provided
+      let coverUrl = form.cover;
       if (coverFile) {
         coverUrl = await uploadBookCover(coverFile, bookId);
       }
       
+      // Join multiple genres with comma
+      const genreString = selectedGenres.join(", ");
+      
       await onAdd({
         id: bookId,
-        title: form.title, author: form.author, genre: form.genre,
+        title: form.title, 
+        author: form.author, 
+        genre: genreString,
         year: parseInt(form.year) || new Date().getFullYear(),
         copies: parseInt(form.copies) || 1,
         available: parseInt(form.copies) || 1,
@@ -1299,8 +1338,88 @@ function AddBookModal({ onClose, onAdd, bookCount }: {
         {/* Book Details */}
         <Field label="Title"><input className={inputCls} placeholder="Book title" value={form.title} onChange={set("title")} required disabled={submitting} /></Field>
         <Field label="Author"><input className={inputCls} placeholder="Author name" value={form.author} onChange={set("author")} required disabled={submitting} /></Field>
+        
         <div className="grid grid-cols-2 gap-4">
-          <Field label="Genre"><select className={inputCls} value={form.genre} onChange={set("genre")} disabled={submitting}>{GENRES.map(g => <option key={g}>{g}</option>)}</select></Field>
+          {/* Genre Picker with Multiple Selection */}
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-mono uppercase tracking-wider text-muted-foreground">Genres</label>
+            <div className="relative" ref={genrePickerRef}>
+              <button
+                type="button"
+                onClick={() => setShowGenrePicker(!showGenrePicker)}
+                disabled={submitting}
+                className="w-full px-3 py-2 rounded border border-border bg-input-background text-sm text-foreground text-left flex items-center justify-between hover:border-primary/50 transition-colors disabled:opacity-50"
+              >
+                <span className="truncate">
+                  {selectedGenres.length === 0 ? "Select genres..." : `${selectedGenres.length} selected`}
+                </span>
+                <ChevronDown size={14} className={`transition-transform ${showGenrePicker ? "rotate-180" : ""}`} />
+              </button>
+              
+              {showGenrePicker && (
+                <div className="absolute top-full left-0 right-0 mt-1 bg-card border border-border rounded-lg shadow-lg z-20 max-h-64 overflow-y-auto">
+                  <div className="p-2 space-y-1">
+                    {GENRES.filter(g => g !== "Other").map(genre => (
+                      <label key={genre} className="flex items-center gap-2 px-3 py-2 rounded hover:bg-secondary cursor-pointer transition-colors">
+                        <input
+                          type="checkbox"
+                          checked={selectedGenres.includes(genre)}
+                          onChange={() => toggleGenre(genre)}
+                          className="rounded border-border"
+                          disabled={submitting}
+                        />
+                        <span className="text-sm text-foreground">{genre}</span>
+                      </label>
+                    ))}
+                    
+                    {/* Custom Genre Input */}
+                    <div className="border-t border-border mt-2 pt-2 px-3 pb-2">
+                      <p className="text-xs text-muted-foreground mb-2">Other (custom):</p>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={customGenre}
+                          onChange={(e) => setCustomGenre(e.target.value)}
+                          onKeyPress={(e) => e.key === "Enter" && (e.preventDefault(), addCustomGenre())}
+                          placeholder="Type custom genre..."
+                          className="flex-1 px-2 py-1.5 rounded border border-border bg-background text-sm"
+                          disabled={submitting}
+                        />
+                        <button
+                          type="button"
+                          onClick={addCustomGenre}
+                          disabled={!customGenre.trim() || submitting}
+                          className="px-3 py-1.5 rounded bg-primary text-primary-foreground text-sm hover:opacity-90 transition-opacity disabled:opacity-40"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+            
+            {/* Selected Genres Tags */}
+            {selectedGenres.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 mt-1">
+                {selectedGenres.map(genre => (
+                  <span key={genre} className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-secondary text-xs text-foreground">
+                    {genre}
+                    <button
+                      type="button"
+                      onClick={() => removeGenre(genre)}
+                      disabled={submitting}
+                      className="hover:text-destructive transition-colors"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          
           <Field label="Year"><input className={inputCls} placeholder="e.g. 1984" value={form.year} onChange={set("year")} type="number" disabled={submitting} /></Field>
         </div>
         <Field label="Copies"><input className={inputCls} placeholder="1" value={form.copies} onChange={set("copies")} type="number" min="1" required disabled={submitting} /></Field>
@@ -1877,8 +1996,10 @@ function AdminBookDetailModal({ book, onClose, onEdit, onDelete }: { book: Book;
         <div className="text-center">
           <h2 className="text-2xl text-foreground" style={{ fontFamily: "'Crimson Pro', serif" }}>{book.title}</h2>
           <p className="text-muted-foreground mt-1">{book.author} · {book.year}</p>
-          <div className="flex items-center justify-center gap-2 mt-3">
-            <span className="px-2.5 py-1 rounded bg-secondary text-xs text-muted-foreground">{book.genre}</span>
+          <div className="flex items-center justify-center gap-2 mt-3 flex-wrap">
+            {book.genre.split(',').map((g, i) => (
+              <span key={i} className="px-2.5 py-1 rounded bg-secondary text-xs text-muted-foreground">{g.trim()}</span>
+            ))}
             <span className={`px-2.5 py-1 rounded text-xs font-mono font-medium ${book.available > 0 ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
               {book.available > 0 ? `${book.available} available` : "All copies out"}
             </span>
@@ -2054,14 +2175,60 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
   onDeleteBook: (book: Book) => void;
 }) {
   const [genreFilter, setGenreFilter] = useState("All");
+  const [sortBy, setSortBy] = useState<"title" | "dateAdded">("dateAdded");
   const [showFilter, setShowFilter] = useState(false);
+  const [showSort, setShowSort] = useState(false);
   const filterRef = useRef<HTMLDivElement>(null);
+  const sortRef = useRef<HTMLDivElement>(null);
   useClickOutside(filterRef, () => setShowFilter(false));
-  const genres = ["All", ...Array.from(new Set(books.map(b => b.genre))).sort()];
+  useClickOutside(sortRef, () => setShowSort(false));
+  
+  // Extract all unique genres from books (split multi-genre books)
+  const allGenres = Array.from(
+    new Set(
+      books.flatMap(b => 
+        b.genre.split(',').map(g => g.trim())
+      )
+    )
+  ).sort();
+  
+  // Move "Other" to the end if it exists
+  const otherIndex = allGenres.indexOf("Other");
+  if (otherIndex > -1) {
+    allGenres.splice(otherIndex, 1);
+    allGenres.push("Other");
+  }
+  
+  const genres = ["All", ...allGenres];
+  
+  // Filter books by genre (check if any of the book's genres match the filter)
   const filtered = books.filter(b => {
-    const matchSearch = b.title.toLowerCase().includes(search.toLowerCase()) || b.author.toLowerCase().includes(search.toLowerCase()) || b.genre.toLowerCase().includes(search.toLowerCase());
-    return matchSearch && (genreFilter === "All" || b.genre === genreFilter);
+    const matchSearch = b.title.toLowerCase().includes(search.toLowerCase()) || 
+                       b.author.toLowerCase().includes(search.toLowerCase()) || 
+                       b.genre.toLowerCase().includes(search.toLowerCase());
+    
+    if (!matchSearch) return false;
+    
+    if (genreFilter === "All") return true;
+    
+    // Check if the selected genre is in the book's genre list
+    const bookGenres = b.genre.split(',').map(g => g.trim());
+    return bookGenres.includes(genreFilter);
   });
+  
+  // Sort books
+  const sorted = [...filtered].sort((a, b) => {
+    if (sortBy === "dateAdded") {
+      // Newest first - parse the book ID to get the number (LB-051, LB-052, etc.)
+      const aNum = parseInt(a.id.replace(/\D/g, '')) || 0;
+      const bNum = parseInt(b.id.replace(/\D/g, '')) || 0;
+      return bNum - aNum; // Descending (newest first)
+    } else {
+      // Sort by title alphabetically
+      return a.title.localeCompare(b.title);
+    }
+  });
+  
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
@@ -2070,16 +2237,31 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
           <p className="text-sm text-muted-foreground mt-0.5">{books.length} titles · {books.reduce((a, b) => a + b.copies, 0)} total copies</p>
         </div>
         <div className="flex gap-2">
+          {/* Sort Dropdown */}
+          <div className="relative" ref={sortRef}>
+            <button onClick={() => setShowSort(v => !v)} className={`flex items-center gap-2 px-3 py-2 rounded border border-border text-sm transition-colors ${showSort ? "bg-primary text-primary-foreground" : "bg-card hover:bg-secondary"}`}>
+              <BarChart2 size={14} /> Sort: {sortBy === "dateAdded" ? "Newest" : "A-Z"}
+            </button>
+            {showSort && (
+              <div className="absolute top-full right-0 mt-1 bg-card border border-border rounded-lg shadow-lg py-1 z-20 min-w-36">
+                <button onClick={() => { setSortBy("dateAdded"); setShowSort(false); }} className={`w-full text-left px-4 py-2 text-sm transition-colors ${sortBy === "dateAdded" ? "text-primary font-medium" : "text-foreground hover:bg-secondary"}`}>Newest First</button>
+                <button onClick={() => { setSortBy("title"); setShowSort(false); }} className={`w-full text-left px-4 py-2 text-sm transition-colors ${sortBy === "title" ? "text-primary font-medium" : "text-foreground hover:bg-secondary"}`}>Title (A-Z)</button>
+              </div>
+            )}
+          </div>
+          
+          {/* Genre Filter */}
           <div className="relative" ref={filterRef}>
             <button onClick={() => setShowFilter(v => !v)} className={`flex items-center gap-2 px-3 py-2 rounded border border-border text-sm transition-colors ${showFilter || genreFilter !== "All" ? "bg-primary text-primary-foreground" : "bg-card hover:bg-secondary"}`}>
-              <Filter size={14} /> {genreFilter === "All" ? "Filter" : genreFilter}
+              <Filter size={14} /> {genreFilter === "All" ? "Genre" : genreFilter}
             </button>
             {showFilter && (
-              <div className="absolute top-full right-0 mt-1 bg-card border border-border rounded-lg shadow-lg py-1 z-20 min-w-36">
+              <div className="absolute top-full right-0 mt-1 bg-card border border-border rounded-lg shadow-lg py-1 z-20 min-w-36 max-h-64 overflow-y-auto">
                 {genres.map(g => <button key={g} onClick={() => { setGenreFilter(g); setShowFilter(false); }} className={`w-full text-left px-4 py-2 text-sm transition-colors ${genreFilter === g ? "text-primary font-medium" : "text-foreground hover:bg-secondary"}`}>{g}</button>)}
               </div>
             )}
           </div>
+          
           <button onClick={onAddBook} className="flex items-center gap-2 px-3 py-2 rounded bg-accent text-accent-foreground text-sm hover:opacity-90 transition-opacity"><Plus size={14} /> Add Book</button>
         </div>
       </div>
@@ -2095,12 +2277,25 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
             <th className="px-4 py-3"></th>
           </tr></thead>
           <tbody>
-            {filtered.map(book => (
+            {sorted.map(book => (
               <tr key={book.id} className="border-b border-border last:border-0 hover:bg-secondary/30 transition-colors cursor-pointer" onClick={() => onViewBook(book)}>
                 <td className="px-4 py-3.5 font-mono text-xs text-muted-foreground">{book.id}</td>
-                <td className="px-4 py-3.5 font-medium text-foreground">{book.title}</td>
+                <td className="px-4 py-3.5">
+                  <div className="flex flex-col">
+                    <span className="font-medium text-foreground">{book.title}</span>
+                    {sortBy === "dateAdded" && (
+                      <span className="text-xs text-muted-foreground font-mono mt-0.5">Added recently</span>
+                    )}
+                  </div>
+                </td>
                 <td className="px-4 py-3.5 text-muted-foreground hidden md:table-cell">{book.author}</td>
-                <td className="px-4 py-3.5 hidden lg:table-cell"><span className="px-2 py-0.5 rounded bg-secondary text-secondary-foreground text-xs">{book.genre}</span></td>
+                <td className="px-4 py-3.5 hidden lg:table-cell">
+                  <div className="flex flex-wrap gap-1">
+                    {book.genre.split(',').map((g, i) => (
+                      <span key={i} className="px-2 py-0.5 rounded bg-secondary text-secondary-foreground text-xs">{g.trim()}</span>
+                    ))}
+                  </div>
+                </td>
                 <td className="px-4 py-3.5 text-center"><span className={`font-mono text-sm font-medium ${book.available === 0 ? "text-destructive" : "text-emerald-700"}`}>{book.available}</span></td>
                 <td className="px-4 py-3.5 text-center font-mono text-sm text-muted-foreground">{book.copies}</td>
                 <td className="px-4 py-3.5">
@@ -2116,7 +2311,7 @@ function AdminCatalogView({ search, books, onAddBook, onEditBook, onViewBook, on
             ))}
           </tbody>
         </table>
-        {filtered.length === 0 && <div className="px-4 py-12 text-center text-muted-foreground text-sm">No books match your search.</div>}
+        {sorted.length === 0 && <div className="px-4 py-12 text-center text-muted-foreground text-sm">No books match your search.</div>}
       </div>
     </div>
   );
@@ -2981,8 +3176,10 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
           copies: b.copies,
           available: b.available,
           dewey: b.dewey,
+          cover: b.cover,
+          synopsis: b.synopsis,
           addedBy: currentUser.uid,
-        },
+        } as any,
         currentUser.uid,
         currentUser.displayName
       );
@@ -2990,7 +3187,7 @@ function AdminDashboard({ currentUser, onLogout, books, loans, members, borrowRe
       setBooks(booksData.map(firebaseBookToUI));
       return true;
     } catch (error: any) {
-      console.error("❌ Failed to add book:", error);
+      console.error("Failed to add book:", error);
       throw new Error(error.message || "Failed to add book");
     }
   };
@@ -4278,10 +4475,32 @@ function MemberBrowse({ books, search, setSearch, onSelectBook, myRequests, myRe
 }) {
   const [genre, setGenre] = useState("All");
   const [availability, setAvailability] = useState<"all" | "available">("all");
-  const genres = ["All", ...Array.from(new Set(books.map(b => b.genre))).sort()];
+  
+  // Extract all unique genres from books (split multi-genre books)
+  const allGenres = Array.from(
+    new Set(
+      books.flatMap(b => 
+        b.genre.split(',').map(g => g.trim())
+      )
+    )
+  ).sort();
+  
+  // Move "Other" to the end if it exists
+  const otherIndex = allGenres.indexOf("Other");
+  if (otherIndex > -1) {
+    allGenres.splice(otherIndex, 1);
+    allGenres.push("Other");
+  }
+  
+  const genres = ["All", ...allGenres];
+  
   const filtered = books.filter(b => {
     const matchSearch = b.title.toLowerCase().includes(search.toLowerCase()) || b.author.toLowerCase().includes(search.toLowerCase());
-    const matchGenre = genre === "All" || b.genre === genre;
+    
+    // Check if the selected genre is in the book's genre list
+    const bookGenres = b.genre.split(',').map(g => g.trim());
+    const matchGenre = genre === "All" || bookGenres.includes(genre);
+    
     const matchAvail = availability === "all" || b.available > 0;
     return matchSearch && matchGenre && matchAvail;
   });
@@ -4344,8 +4563,12 @@ function MemberBrowse({ books, search, setSearch, onSelectBook, myRequests, myRe
                 {book.synopsis && (
                   <p className="text-xs text-muted-foreground mt-2 line-clamp-2">{book.synopsis}</p>
                 )}
-                <div className="flex items-center justify-between mt-2">
-                  <span className="text-xs px-2 py-0.5 rounded bg-secondary text-muted-foreground">{book.genre}</span>
+                <div className="flex items-center justify-between mt-2 gap-2">
+                  <div className="flex flex-wrap gap-1">
+                    {book.genre.split(',').slice(0, 2).map((g, i) => (
+                      <span key={i} className="text-xs px-2 py-0.5 rounded bg-secondary text-muted-foreground">{g.trim()}</span>
+                    ))}
+                  </div>
                   <span className={`text-xs font-mono font-medium ${book.available === 0 ? "text-destructive" : "text-emerald-700"}`}>
                     {book.available > 0 ? `${book.available} avail.` : "Out"}
                   </span>
