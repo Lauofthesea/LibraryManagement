@@ -6,6 +6,7 @@ import { doc, setDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db } from "../firebase/config";
 import { sendOTPToEmail, verifyOTP } from "../services/otpService";
 import { signInWithGoogle } from "../services/googleAuthService";
+import { getNextId } from "../services/counterService";
 
 const inputCls = "w-full px-3 py-2 bg-background text-foreground border border-border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-primary placeholder:text-muted-foreground";
 
@@ -46,8 +47,28 @@ export default function SignupPage() {
       return false;
     }
 
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters");
+    if (password.length < 12) {
+      setError("Password must be at least 12 characters");
+      return false;
+    }
+
+    if (!/[A-Z]/.test(password)) {
+      setError("Password must contain at least one uppercase letter");
+      return false;
+    }
+
+    if (!/[a-z]/.test(password)) {
+      setError("Password must contain at least one lowercase letter");
+      return false;
+    }
+
+    if (!/[0-9]/.test(password)) {
+      setError("Password must contain at least one number");
+      return false;
+    }
+
+    if (!/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password)) {
+      setError("Password must contain at least one special character");
       return false;
     }
 
@@ -74,19 +95,23 @@ export default function SignupPage() {
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const firebaseUser = userCredential.user;
 
-      // Create Firestore user profile
-      await setDoc(doc(db, "users", firebaseUser.uid), {
+      // Generate counter-based member ID (only for students/members)
+      const memberId = await getNextId("members");
+
+      // Create Firestore user profile with counter-based ID
+      await setDoc(doc(db, "users", memberId), {
+        firebaseUid: firebaseUser.uid, // Store Firebase UID for auth lookup
         email: email.toLowerCase(),
         displayName: name.trim(),
         phone: phone.trim() || "",
-        role: "student",
+        role: "student", // Signup is only for students/members
         createdAt: serverTimestamp(),
         lastLogin: serverTimestamp(),
         mfaEnabled: true,
         status: "active",
       });
 
-      setPendingUserId(firebaseUser.uid);
+      setPendingUserId(memberId);
 
       // Send OTP for verification
       const otpResult = await sendOTPToEmail(email);
@@ -167,18 +192,8 @@ export default function SignupPage() {
         return;
       }
 
-      const userProfile = result.user;
-      setEmail(userProfile.email);
-      setPendingUserId(userProfile.uid);
-
-      // Send OTP
-      const otpResult = await sendOTPToEmail(userProfile.email);
-      if (otpResult.success) {
-        setStep("otp");
-        setResendCountdown(30);
-      } else {
-        setError(otpResult.message);
-      }
+      // Redirect to setup account page to set password
+      window.location.href = '/setup-account';
     } catch (err: any) {
       setError("Google sign-up failed. Please try again.");
     }
@@ -338,7 +353,7 @@ export default function SignupPage() {
             <div className="relative">
               <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input 
-                className={`${inputCls} pl-10 pr-10`}
+                className={`${inputCls} pl-10 pr-10 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden`}
                 type={showPassword ? "text" : "password"}
                 placeholder="••••••••" 
                 value={password} 
@@ -353,6 +368,25 @@ export default function SignupPage() {
                 {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </div>
+            {password && (
+              <div className="text-xs space-y-1 mt-1">
+                <p className={password.length >= 12 ? "text-green-600" : "text-muted-foreground"}>
+                  {password.length >= 12 ? "✓" : "○"} At least 12 characters
+                </p>
+                <p className={/[A-Z]/.test(password) ? "text-green-600" : "text-muted-foreground"}>
+                  {/[A-Z]/.test(password) ? "✓" : "○"} One uppercase letter
+                </p>
+                <p className={/[a-z]/.test(password) ? "text-green-600" : "text-muted-foreground"}>
+                  {/[a-z]/.test(password) ? "✓" : "○"} One lowercase letter
+                </p>
+                <p className={/[0-9]/.test(password) ? "text-green-600" : "text-muted-foreground"}>
+                  {/[0-9]/.test(password) ? "✓" : "○"} One number
+                </p>
+                <p className={/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password) ? "text-green-600" : "text-muted-foreground"}>
+                  {/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(password) ? "✓" : "○"} One special character (!@#$%...)
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-2">
@@ -360,7 +394,7 @@ export default function SignupPage() {
             <div className="relative">
               <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input 
-                className={`${inputCls} pl-10 pr-10`}
+                className={`${inputCls} pl-10 pr-10 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden`}
                 type={showConfirm ? "text" : "password"}
                 placeholder="••••••••" 
                 value={confirmPassword} 

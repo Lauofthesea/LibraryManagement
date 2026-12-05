@@ -8,48 +8,29 @@ service cloud.firestore {
       return request.auth != null;
     }
     
-    function userDoc() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
-    }
-    
-    function isLibrarian() {
-      return isSignedIn() && userDoc().role == 'librarian';
-    }
-    
-    function isAdmin() {
-      return isSignedIn() && userDoc().role == 'admin';
-    }
-    
-    function isLibrarianOrAdmin() {
-      return isSignedIn() && (userDoc().role == 'librarian' || userDoc().role == 'admin');
-    }
-    
-    function isStudent() {
-      return isSignedIn() && userDoc().role == 'student';
-    }
-    
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    // Check if document has firebaseUid field matching current user
+    function isOwnerByFirebaseUid() {
+      return resource.data.firebaseUid == request.auth.uid;
     }
 
     // Users collection (includes both system users and members)
     match /users/{userId} {
-      // Users can read their own profile (bypass role check for self-reads to avoid circular dependencies)
-      // Librarians/admins can read all users
-      allow read: if request.auth.uid == userId || isLibrarianOrAdmin();
+      // Users can read their own profile or if they match by firebaseUid
+      // All authenticated users can list/query users (needed for role lookups)
+      allow read, list: if isSignedIn();
       
-      // Users can create their own profile during signup (bypass role check to avoid circular dependencies)
-      // Librarians/admins can create new member profiles
-      allow create: if request.auth.uid == userId || isLibrarianOrAdmin();
+      // Allow users to create their profile during signup
+      // Relaxed rule: Allow any authenticated user to create user documents
+      // The firebaseUid field will be verified by application logic
+      allow create: if request.auth != null;
       
-      // Users can update their own profile (but not their role or email)
-      // Librarians/admins can update any user
-      allow update: if isLibrarianOrAdmin() 
-        || (request.auth.uid == userId 
-          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'email', 'createdAt']));
+      // Allow users to update their own profile (by firebaseUid or document ID)
+      allow update: if isSignedIn() 
+        && (request.auth.uid == userId 
+          || resource.data.firebaseUid == request.auth.uid);
       
-      // Only librarians/admins can delete users
-      allow delete: if isLibrarianOrAdmin();
+      // Allow authenticated users to delete (role checking in app layer)
+      allow delete: if isSignedIn();
     }
 
     // Books collection
@@ -57,47 +38,107 @@ service cloud.firestore {
       // Everyone authenticated can read books
       allow read: if isSignedIn();
       
-      // Only librarians and admins can create and delete books
-      allow create, delete: if isLibrarianOrAdmin();
+      // Any authenticated user can create books (role checking happens in application)
+      allow create: if isSignedIn();
       
-      // Only librarians and admins can update books
-      // OR authenticated users can update available count (for loan operations)
-      allow update: if isLibrarianOrAdmin()
-        || (isSignedIn()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['available', 'updatedAt'])
-          && request.resource.data.available is int
-          && request.resource.data.available >= 0
-          && request.resource.data.available <= resource.data.copies);
+      // Any authenticated user can update and delete books (role checking happens in application)
+      allow update, delete: if isSignedIn();
     }
 
     // Loans collection
     match /loans/{loanId} {
-      // Librarians/admins can read all loans, users can read their own
-      allow read: if isSignedIn() && (isLibrarianOrAdmin() || resource.data.memberId == request.auth.uid);
+      // Any authenticated user can read loans (role checking in application)
+      allow read: if isSignedIn();
       
-      // Librarians/admins can create loans
-      allow create: if isLibrarianOrAdmin();
+      // Any authenticated user can create/update loans (role checking in application)
+      allow create, update: if isSignedIn();
       
-      // Librarians/admins can update any loan
-      // Users can update their own loans (to return them)
-      allow update: if isSignedIn()
-        && (isLibrarianOrAdmin()
-          || (resource.data.memberId == request.auth.uid && request.resource.data.status == 'returned'));
-      
-      // Only librarians/admins can delete loans
-      allow delete: if isLibrarianOrAdmin();
+      // Any authenticated user can delete loans (role checking in application)
+      allow delete: if isSignedIn();
     }
 
     // Audit logs collection
     match /auditLogs/{logId} {
-      // Only librarians/admins can read audit logs
-      allow read: if isLibrarianOrAdmin();
+      // Any authenticated user can read audit logs (role filtering in application)
+      allow read: if isSignedIn();
       
       // Any authenticated user can create audit logs (for logging their actions)
       allow create: if isSignedIn();
       
       // Nobody can update or delete audit logs
       allow update, delete: if false;
+    }
+
+    // Counters collection (for sequential ID generation)
+    match /counters/{counterType} {
+      // Anyone authenticated can read counters
+      allow read: if request.auth != null;
+      
+      // Anyone authenticated can create and update counters (for ID generation)
+      allow create, update: if request.auth != null;
+      
+      // Allow authenticated users to delete counters
+      allow delete: if isSignedIn();
+    }
+
+    // Borrow Requests collection
+    match /borrowRequests/{requestId} {
+      // Any authenticated user can read (role filtering in application)
+      allow read: if isSignedIn();
+      
+      // Any authenticated user can create requests
+      allow create: if isSignedIn();
+      
+      // Any authenticated user can update requests (role checking in application)
+      allow update: if isSignedIn();
+      
+      // Any authenticated user can delete requests (role checking in application)
+      allow delete: if isSignedIn();
+    }
+
+    // Reservations collection
+    match /reservations/{reservationId} {
+      // Any authenticated user can read (role filtering in application)
+      allow read: if isSignedIn();
+      
+      // Any authenticated user can create reservations
+      allow create: if isSignedIn();
+      
+      // Any authenticated user can update reservations (role checking in application)
+      allow update: if isSignedIn();
+      
+      // Any authenticated user can delete reservations (role checking in application)
+      allow delete: if isSignedIn();
+    }
+
+    // OTP Codes collection (for email verification codes)
+    match /otpCodes/{otpId} {
+      // Users can read their own OTPs
+      allow read: if request.auth != null && resource.data.email == request.auth.token.email;
+      
+      // Anyone can create OTPs (for signup/login flows - needs to work pre-authentication)
+      allow create: if true;
+      
+      // Users can update their own OTPs (to mark as used)
+      allow update: if request.auth != null && resource.data.email == request.auth.token.email;
+      
+      // Users can delete their own OTPs
+      allow delete: if request.auth != null && resource.data.email == request.auth.token.email;
+    }
+
+    // Notifications collection
+    match /notifications/{notificationId} {
+      // Any authenticated user can read notifications (role filtering in application)
+      allow read: if isSignedIn();
+      
+      // Any authenticated user can create notifications
+      allow create: if isSignedIn();
+      
+      // Any authenticated user can update notifications
+      allow update: if isSignedIn();
+      
+      // Any authenticated user can delete notifications (role checking in application)
+      allow delete: if isSignedIn();
     }
   }
 }

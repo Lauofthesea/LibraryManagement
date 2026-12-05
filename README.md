@@ -16,15 +16,28 @@ A secure library access portal with authentication, role-based permissions, audi
 
 ## 🚀 Run the System
 
+### **For Team Members - First Time Setup:**
+
+📖 **See [TEAM_SETUP_GUIDE.md](./TEAM_SETUP_GUIDE.md) for detailed instructions**
+
+**Quick Start:**
+
 ```bash
-# Install dependencies (first time only)
+# 1. Install dependencies
 pnpm install
 
-# Start development server
+# 2. Get credentials from team lead (see TEAM_SETUP_GUIDE.md)
+
+# 3. Create your environment file
+cp .env.example .env.development
+
+# 4. Fill in credentials in .env.development
+
+# 5. Start development server
 pnpm run dev
 ```
 
-**Open:** http://localhost:5174/
+**Open:** http://localhost:5173/
 
 ---
 

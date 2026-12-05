@@ -10,6 +10,7 @@ import {
   query,
   where,
   serverTimestamp,
+  setDoc,
 } from "firebase/firestore";
 import { db } from "../firebase/config";
 import { Book } from "../types";
@@ -21,6 +22,7 @@ import {
   validatePositiveInteger,
   sanitizeInput,
 } from "../utils/validation";
+import { getNextId } from "./counterService";
 
 /**
  * Add a new book to the catalog
@@ -61,6 +63,9 @@ export async function addBook(
   }
 
   try {
+    // Generate new ID
+    const bookId = await getNextId("books");
+    
     // Sanitize inputs and prepare book data
     const sanitizedBook: any = {
       title: sanitizeInput(bookData.title.trim()),
@@ -80,7 +85,26 @@ export async function addBook(
       sanitizedBook.isbn = sanitizeInput(bookData.isbn.trim());
     }
 
-    const docRef = await addDoc(collection(db, "books"), sanitizedBook);
+    // Add cover URL if provided (supports both URLs and uploaded file paths)
+    if ((bookData as any).cover) {
+      const coverValue = (bookData as any).cover;
+      // Check if it's a URL (starts with http:// or https://)
+      if (typeof coverValue === 'string' && (coverValue.startsWith('http://') || coverValue.startsWith('https://'))) {
+        // Direct URL - use as-is
+        sanitizedBook.cover = coverValue;
+      } else if (typeof coverValue === 'string' && coverValue.length > 0) {
+        // Uploaded file path or relative path
+        sanitizedBook.cover = coverValue;
+      }
+    }
+
+    // Add synopsis if provided
+    if ((bookData as any).synopsis) {
+      sanitizedBook.synopsis = sanitizeInput((bookData as any).synopsis.trim());
+    }
+
+    // Use setDoc with generated ID instead of addDoc
+    await setDoc(doc(db, "books", bookId), sanitizedBook);
 
     // Log audit event
     await logAuditEvent({
@@ -88,11 +112,11 @@ export async function addBook(
       userName,
       action: "book_added",
       resourceType: "book",
-      resourceId: docRef.id,
+      resourceId: bookId,
       details: { title: bookData.title, author: bookData.author },
     });
 
-    return docRef.id;
+    return bookId;
   } catch (error: any) {
     throw new Error(error.message || "Failed to add book");
   }
@@ -168,23 +192,48 @@ export async function updateBook(
     if (updates.author !== undefined) sanitizedUpdates.author = sanitizeInput(updates.author.trim());
     if (updates.genre !== undefined) sanitizedUpdates.genre = sanitizeInput(updates.genre.trim());
     if (updates.dewey !== undefined) sanitizedUpdates.dewey = sanitizeInput(updates.dewey.trim());
-    if (updates.isbn !== undefined) sanitizedUpdates.isbn = sanitizeInput(updates.isbn.trim());
+    if (updates.isbn !== undefined && updates.isbn !== null) sanitizedUpdates.isbn = sanitizeInput(updates.isbn.trim());
     if (updates.year !== undefined) sanitizedUpdates.year = updates.year;
     if (updates.copies !== undefined) sanitizedUpdates.copies = updates.copies;
     if (updates.available !== undefined) sanitizedUpdates.available = updates.available;
+
+    // Handle cover URL
+    if ((updates as any).cover !== undefined) {
+      const coverValue = (updates as any).cover;
+      // Support both URLs and uploaded file paths
+      if (typeof coverValue === 'string' && (coverValue.startsWith('http://') || coverValue.startsWith('https://'))) {
+        sanitizedUpdates.cover = coverValue; // Direct URL
+      } else if (typeof coverValue === 'string' && coverValue.length > 0) {
+        sanitizedUpdates.cover = coverValue; // Uploaded file path
+      } else {
+        sanitizedUpdates.cover = coverValue; // Empty or null (remove cover)
+      }
+    }
+
+    // Handle synopsis
+    if ((updates as any).synopsis !== undefined) {
+      sanitizedUpdates.synopsis = (updates as any).synopsis ? sanitizeInput((updates as any).synopsis.trim()) : '';
+    }
 
     sanitizedUpdates.updatedAt = serverTimestamp();
 
     await updateDoc(bookRef, sanitizedUpdates);
 
-    // Log audit event
+    // Log audit event (filter out undefined values from the logged updates)
+    const auditUpdates: any = {};
+    Object.keys(updates).forEach(key => {
+      if ((updates as any)[key] !== undefined) {
+        auditUpdates[key] = (updates as any)[key];
+      }
+    });
+
     await logAuditEvent({
       userId,
       userName,
       action: "book_updated",
       resourceType: "book",
       resourceId: bookId,
-      details: { updates, title: currentBook.title },
+      details: { updates: auditUpdates, title: currentBook.title },
     });
   } catch (error: any) {
     throw new Error(error.message || "Failed to update book");
@@ -266,14 +315,12 @@ export async function getAllBooks(): Promise<Book[]> {
     
     const books = snapshot.docs.map(doc => {
       const data = doc.data();
-      const book = {
+      return {
         id: doc.id,
         ...data,
         addedAt: data.addedAt?.toDate() || new Date(),
         updatedAt: data.updatedAt?.toDate() || new Date(),
       } as Book;
-      console.log(`Book ${book.title}: copies=${book.copies}, available=${book.available}`);
-      return book;
     });
     
     return books;

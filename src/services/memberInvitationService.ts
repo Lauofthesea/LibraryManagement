@@ -100,34 +100,19 @@ export async function sendMemberInvitation(
         EMAILJS_PUBLIC_KEY
       );
 
-      console.log("═══════════════════════════════════════");
-      console.log("✅ INVITATION EMAIL SENT");
-      console.log("═══════════════════════════════════════");
-      console.log(`To: ${email}`);
-      console.log(`Name: ${name}`);
-      console.log(`Setup Link: ${setupLink}`);
-      console.log(`Expires in: ${INVITATION_EXPIRY_HOURS} hours`);
-      console.log("═══════════════════════════════════════");
-
+      // Invitation sent successfully
       return {
         success: true,
         message: `Invitation sent to ${email}. They have ${INVITATION_EXPIRY_HOURS} hours to complete registration.`,
         invitationId: invitationRef.id,
       };
     } catch (emailError: any) {
-      console.error("Email sending failed:", emailError);
+      console.error("Email sending failed");
       
-      // Email failed but invitation is stored - show link in console
-      console.log("═══════════════════════════════════════");
-      console.log("⚠️ EMAIL FAILED - CONSOLE FALLBACK");
-      console.log("═══════════════════════════════════════");
-      console.log(`Share this link with ${name}:`);
-      console.log(setupLink);
-      console.log("═══════════════════════════════════════");
-
+      // Email failed but invitation is stored
       return {
         success: true,
-        message: `Invitation created for ${email}. Email delivery failed - check console for setup link.`,
+        message: `Invitation created for ${email}. Email delivery failed - please contact administrator for setup link.`,
         invitationId: invitationRef.id,
       };
     }
@@ -251,7 +236,7 @@ export async function completeMemberRegistration(
       });
     }
 
-    console.log("✅ Member registration completed:", invitation.email);
+    // Member registration completed successfully
 
     return {
       success: true,

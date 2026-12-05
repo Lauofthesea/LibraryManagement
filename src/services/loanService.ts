@@ -10,10 +10,13 @@ import {
   where,
   serverTimestamp,
   increment,
+  setDoc,
+  deleteField,
 } from "firebase/firestore";
 import { db } from "../firebase/config";
 import { Loan } from "../types";
 import { logAuditEvent } from "./auditService";
+import { getNextId } from "./counterService";
 
 const LOAN_DURATION_DAYS = 14; // 2 weeks
 
@@ -65,6 +68,9 @@ export async function issueLoan(
       throw new Error("Member has overdue loans. Cannot issue new loan.");
     }
 
+    // Generate new loan ID
+    const loanId = await getNextId("loans");
+    
     // Create loan
     const dueDate = new Date();
     dueDate.setDate(dueDate.getDate() + LOAN_DURATION_DAYS);
@@ -80,7 +86,9 @@ export async function issueLoan(
       issuedBy,
     };
 
-    const loanRef = await addDoc(collection(db, "loans"), loanData);
+    // Use setDoc with generated ID
+    const loanRef = doc(db, "loans", loanId);
+    await setDoc(loanRef, loanData);
 
     // Update book availability
     await updateDoc(bookRef, {
@@ -100,7 +108,7 @@ export async function issueLoan(
       userName: issuedByName,
       action: "loan_issued",
       resourceType: "loan",
-      resourceId: loanRef.id,
+      resourceId: loanId,
       details: {
         memberId,
         memberName,
@@ -113,6 +121,79 @@ export async function issueLoan(
     return loanRef.id;
   } catch (error: any) {
     throw new Error(error.message || "Failed to issue loan");
+  }
+}
+
+/**
+ * Request a loan return from a member
+ */
+export async function requestLoanReturn(
+  loanId: string,
+  requestedBy: string,
+  requestedByName: string
+): Promise<void> {
+  try {
+    const loanRef = doc(db, "loans", loanId);
+    const loanSnap = await getDoc(loanRef);
+
+    if (!loanSnap.exists()) {
+      throw new Error("Loan not found");
+    }
+
+    const loanData = loanSnap.data();
+
+    if (loanData.status === "returned") {
+      throw new Error("Loan already returned");
+    }
+
+    if (loanData.returnRequested) {
+      return;
+    }
+
+    await updateDoc(loanRef, {
+      returnRequested: true,
+      returnRequestedAt: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+      userId: requestedBy,
+      userName: requestedByName,
+      action: "return_requested",
+      resourceType: "loan",
+      resourceId: loanId,
+      details: {
+        memberId: loanData.memberId,
+        memberName: loanData.memberName,
+        bookId: loanData.bookId,
+        bookTitle: loanData.bookTitle,
+      },
+    });
+  } catch (error: any) {
+    throw new Error(error.message || "Failed to request loan return");
+  }
+}
+
+/**
+ * Update loan status
+ */
+export async function updateLoanStatus(
+  loanId: string,
+  status: Loan["status"]
+): Promise<void> {
+  try {
+    const loanRef = doc(db, "loans", loanId);
+    const loanSnap = await getDoc(loanRef);
+
+    if (!loanSnap.exists()) {
+      throw new Error("Loan not found");
+    }
+
+    await updateDoc(loanRef, {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error: any) {
+    throw new Error(error.message || "Failed to update loan status");
   }
 }
 
@@ -143,6 +224,8 @@ export async function returnLoan(
       status: "returned",
       returnedAt: serverTimestamp(),
       returnedBy,
+      returnRequested: false,
+      returnRequestedAt: deleteField(),
     });
 
     // Update book availability
@@ -197,6 +280,8 @@ export async function getAllLoans(): Promise<Loan[]> {
         issuedAt: data.issuedAt?.toDate() || new Date(),
         dueDate: dueDate,
         returnedAt: data.returnedAt?.toDate(),
+        returnRequested: data.returnRequested || false,
+        returnRequestedAt: data.returnRequestedAt?.toDate(),
         status: isOverdue ? "overdue" : data.status,
       } as Loan;
     });
